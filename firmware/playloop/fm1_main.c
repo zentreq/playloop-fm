@@ -617,14 +617,14 @@ static void chunk_learn(uint32_t took)
 
 int plat_flash_prog(int s, uint32_t off, const void *src, uint32_t n)
 {
-    static uint8_t bounce[256] __attribute__((aligned(4)));   /* the source must be in RAM */
+    static uint8_t bounce[32] __attribute__((aligned(4)));    /* one 32-byte write chunk; source must be in RAM */
     const uint8_t *p = (const uint8_t *)src;
     uint32_t a;
     if (!flash_ok || s < 0 || s >= 24 || off + n > 4096u) return -1;
     a = sector_off(s) + off;
     if (!FL_XDATA_OK(a, n)) return -8;
     while (n) {                              /* 32 bytes at a time: short IRQ-off windows, and each one timed */
-        uint32_t k = 32u - (a & 31u), i, f, t0, took;
+        uint32_t k = sizeof bounce - (a & (sizeof bounce - 1u)), i, f, t0, took;
         int rc;
         if (k > n) k = n;
         for (i = 0; i < k; i++) bounce[i] = p[i];

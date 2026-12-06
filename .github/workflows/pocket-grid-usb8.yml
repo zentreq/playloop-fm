@@ -40,6 +40,7 @@ jobs:
           python3 contrib/pocket-grid/test_wireless.py .
           python3 contrib/pocket-grid/test_grid.py .
           sh firmware/bsp/tests/run_usb_host_tests.sh
+          python3 contrib/pocket-grid/test_flash_chunk.py .
           cd host
           mkdir -p out
           ./sim t_func.txt

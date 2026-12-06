@@ -30,3 +30,7 @@ Acceptance on hardware: normal USB BOTH; wired DRUM/GRID; BT DRUM/GRID; pad disc
 - [ECHOFIELD](https://github.com/Philip-Bos/echofield-fm1), [fm1-base](https://github.com/charlesvestal/fm1-base), bidirectional synchronization and connection architecture references, not code migration.
 
 The separate fix/ble-central branch contains only the core SDK allocation and GATT initialization changes against upstream 1.3.1. The fix/usb-host branch contains only the USB recovery backport. The complete integration is feature/wireless-grid.
+
+## USB8 RAM headroom correction
+
+Initial port compiled but upstream safety check refused packaging: 3968 B free, below required 4096 B (128 B short). The foreground flash programmer allocated 256 B despite writing at most 32 B per call. Resize that static buffer to 32 B and derive its unchanged chunk boundary from sizeof. Saves 224 B before linker alignment; target build must verify actual remaining headroom. No reduction of the 4096 B threshold, no changes to the mixer, audio buffers, Bluetooth heap or flash layout. Added host test exercising the actual foreground flash loop with a mocked NOR writer over every offset within a flash page, varied lengths, sector boundaries and errors. Physical flash and wireless tests still pending on USB8.
