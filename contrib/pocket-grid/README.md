@@ -1,0 +1,32 @@
+# Pocket Grid / Wireless Grid — PlayLoop 1.3.1-usb8
+
+Experimental FM-1 firmware, based on upstream PlayLoop 1.3.1 commit 18b2dbe3faebbac81ca046ade7a5a805dde8ebc8. This is the source port of USB7, which was based on 1.2.1. The source preserves upstream's new track mixer, song autosave, mute/solo semantics and storage changes. No change to the stock controller firmware, bootloader or partition layout. The official firmware remains upstream.
+
+## Hardware evidence (2026-12-06)
+
+The owner tested a stock Donner Starrypad Mini on an FM-1: USB1 directly connected without a hub, GRID and DRUM working. USB4 could not discover the pad. macOS MIDI Studio showed STARRYPAD MINI; USB5 selected it and entered MIDI discovery, then retried and rebooted. USB6 restored client initialization but GATT discovery timed out; a retained SDK assertion showed heap high-water 6936 bytes and zero failed allocations. USB7 changed the SDK from zero master/one slave to one master/zero slave, and GATT role to client-only. The owner reported it working. This is evidence for the combined USB7 build, not a separately isolated A/B test of each change. The 1.3.1 port needs independent hardware validation.
+
+## Features and use
+
+- USB GRID/DRUM: bounded root enumeration recovery, 50 ms reset plus progressively longer recovery (100–1600 ms), at most five silent-root attempts. Original Felucca BSP backport attribution in firmware/bsp/NOTICE.
+- BT GRID/DRUM: GLO twice -> Setup -> knob 2, select BT DRUM or BT GRID; SYNC OFF for initial test. Power on the pad, leave USB disconnected, disconnect other Bluetooth hosts. Automatic scan of known controller names, including exact STARRYPAD MINI even if the advertisement omits the service UUID. Require discovered MIDI characteristic before routing input. Notes 36–51 and pressure on channel 10. Four central drum pads; GRID punch-in effects require playing audio. Bottom corners toggle modes. USB stays in BOTH, not USB host. One central link: BT clock and pad control cannot be simultaneous.
+- Discovery diagnostics r/n/m/p = reports/fresh devices/MIDI-tagged devices/pad candidates. Stop after failed initial GATT discovery; retained SDK fatal diagnostic on next BT entry. No retry loop after failure. Exit to BOTH to stop and deliberately reselect only once if troubleshooting.
+- Managed Pocket Grid v2 only: capability announcement gates outgoing USB CC LED feedback, white steps, dark playhead, synchronized FX animations. This does not control LEDs on the stock pad. BLE sends no pad LED messages. Reactive LEDs remain physically unvalidated.
+- No stock pad erase/write, private SysEx or flash operations.
+
+## Build and validate
+
+The Pocket Grid USB8 workflow builds the actual source on this branch, runs USB host tests, BLE discovery/packet policy tests with simulated radio callbacks, SDK configuration checks, application simulator and upstream mixer/song regressions, then builds an installable BLE FWSC using the upstream memory/linker checks. The workflow publishes a candidate artifact with SHA256SUMS and source archive. Do not treat build success as RF or audio validation. Verify package SHA, use a known compatible updater/recovery package and keep USB7 fallback. 1.3.1 package version differs from 1.2.1; do not bypass updater checks.
+
+Acceptance on hardware: normal USB BOTH; wired DRUM/GRID; BT DRUM/GRID; pad disconnect releases FX; reconnection; track MIX pan/level/drive/reverb; library load/save and restart; mute tap/solo hold; simultaneous USB audio; extended playback without dropouts. Record precise results before claiming support upstream.
+
+## References
+
+- [PlayLoop](https://github.com/PerplexOn/playloop-fm), original project and GPL-3.0-only app.
+- [Hortator GATT initialization](https://github.com/DeadActive/hortator/blob/44c9ad4aa57bebf63f412bd552e57143c30b4065/firmware/src/ble/ble_central.c), client initialization and host scheduling reference.
+- [Felucca BSP recovery](https://github.com/hugelton/felucca-bsp/commit/503f5099fcae6de4220f931a5a9701c782622990), MPL-2.0, Kerem Kilic.
+- [Open SMC-PAD](https://github.com/fedepaj/open-smc-pad) and [Pocket Pad](https://github.com/zentreq/pocket-pad), controller mapping, LED and BLE research.
+- [midi-to-keys](https://github.com/djfrodo/midi-to-keys), [bt-obs-controller](https://github.com/marcusmcb/bt-obs-controller), stock controller mapping and OS-level BLE MIDI examples.
+- [ECHOFIELD](https://github.com/Philip-Bos/echofield-fm1), [fm1-base](https://github.com/charlesvestal/fm1-base), bidirectional synchronization and connection architecture references, not code migration.
+
+The separate fix/ble-central branch contains only the core SDK allocation and GATT initialization changes against upstream 1.3.1. The fix/usb-host branch contains only the USB recovery backport. The complete integration is feature/wireless-grid.

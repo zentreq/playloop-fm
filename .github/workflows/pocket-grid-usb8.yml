@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Pocket Grid USB8
+on:
+  push:
+    branches: [feature/wireless-grid]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wireless:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test SDK central configuration and actual wireless policy
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -Iapp contrib/pocket-grid/test_policy.c -o "$RUNNER_TEMP/test-wireless"
+          "$RUNNER_TEMP/test-wireless"
+          cc -std=c99 -Wall -Wextra -Werror -Ifirmware/ble/sdkcfg contrib/pocket-grid/test_sdk_config.c -o "$RUNNER_TEMP/test-sdk-config"
+          "$RUNNER_TEMP/test-sdk-config"
+          python3 contrib/pocket-grid/test_sdk_config.py .
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          s=Path("firmware/playloop/fm1_ble.c").read_text()
+          start=s.index("/* Main-loop BLE controller policy.")
+          end=s.index("/* ---- the app's side",start)
+          Path(os.environ["RUNNER_TEMP"],"wireless_service.c").write_text(s[start:end])
+          PY
+          cc -std=c99 -Wall -Wextra -Werror -I"$RUNNER_TEMP" -Iapp -Ifirmware/ble contrib/pocket-grid/test_discovery.c firmware/ble/ble_scan.c -o "$RUNNER_TEMP/test-discovery"
+          "$RUNNER_TEMP/test-discovery"
+      - name: Controller and upstream 1.3.1 simulator regressions
+        run: |
+          CC=cc sh host/build.sh
+          python3 contrib/pocket-grid/test_wireless.py .
+          python3 contrib/pocket-grid/test_grid.py .
+          sh firmware/bsp/tests/run_usb_host_tests.sh
+          cd host
+          mkdir -p out
+          ./sim t_func.txt
+          ./sim t_save0.txt > /dev/null && ./sim t_load.txt
+          ./sim t_pages.txt > /dev/null
+          for test in t_grid t_pads t_drum t_sync t_mono t_songfill t_styles t_tracks; do
+            mkdir -p "$RUNNER_TEMP/$test"
+            ./sim "$test.txt" "$RUNNER_TEMP/$test" > "$RUNNER_TEMP/$test.log"
+          done
+          ./sim t_songon.txt > /dev/null && ./sim t_songload.txt | grep -q "song on=1"
+          ./sim t_bootsave.txt > /dev/null && ./sim t_bootload.txt | grep -q "7.7.7...7.7.7..."
+          ./sim t_mix.txt > /dev/null && ./sim t_mixload.txt | grep -q "K=60/-2/20/100 S=100/0/0/100 H=100/0/0/0"
+      - name: Fetch pinned toolchain and SDK
+        run: |
+          python3 contrib/pocket-grid/fetch-build-inputs.py "$RUNNER_TEMP/playloop-inputs"
+          bash tools/ci_fetch_bt_sdk.sh "$RUNNER_TEMP/ac79-bt-sdk"
+      - name: Compile BLE firmware with upstream memory checks
+        run: |
+          export JIELI_TOOLCHAIN="$RUNNER_TEMP/playloop-inputs/jieli-linux-toolchains-20260730.1"
+          export AC79_SDK="$RUNNER_TEMP/playloop-inputs/ac79-sdk"
+          export AC79_BT_SDK="$RUNNER_TEMP/ac79-bt-sdk"
+          python3 tools/build.py --ble --release 1.3.1-usb8
+      - name: Bundle candidate and reproducible source
+        run: |
+          mkdir -p dist-wireless
+          cp build/playloop-bt-1.3.1-usb8.fwsc dist-wireless/
+          cp contrib/pocket-grid/README.md dist-wireless/
+          git archive --format=tar.gz HEAD > dist-wireless/playloop-source.tar.gz
+          (cd dist-wireless && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v5
+        with:
+          name: playloop-bt-1.3.1-usb8-fm1-candidate
+          path: dist-wireless/
+          if-no-files-found: error
+          retention-days: 14
