@@ -98,6 +98,9 @@ static void *ep_tadr[5];
 static uint32_t USB_CON0, line_state;
 static uint8_t bus_dead;                /* nothing answers (cable pulled) */
 static uint8_t ep0_timeout;             /* SETUP stays busy until the driver's deadline */
+static uint32_t reset_started_ms, reset_ended_ms, reset_width_ms;
+static uint32_t min_reset_ms, min_recovery_ms;          /* a peripheral that is not ready immediately after reset */
+static uint32_t mock_now(void);
 static uint8_t devctl_ls;               /* the device is low speed */
 static uint32_t ctl_requests, setup_requests, rx_toggle_clears;
 static uint32_t tx_toggle_clears, off_count;
@@ -218,6 +221,7 @@ static void deliver_rx(void)            /* an IN request is pending on EP1 and t
     d = by_addr(common[0]);
     if (!d || (d != &dev[KBD] && !d->ser) || rx_head == rx_tail)
         return;
+    assert(ep_radr[1]);                                /* DMA must have been configured before receiving */
     memcpy(ep_radr[1], rx_q[rx_tail % 8], rx_n[rx_tail % 8]);
     regs[1][22] = rx_n[rx_tail % 8];
     regs[1][23] = 0;
@@ -230,7 +234,12 @@ static void mock_write(uint32_t r, uint32_t v)
     if (r == 14) {
         index_reg = (uint8_t)v;
     } else if (r == 1 && (v & 8u)) {                    /* POWER: bus reset */
+        reset_started_ms = mock_now();
         bus_reset();
+        common[r] = (uint8_t)v;
+    } else if (r == 1 && (common[r] & 8u)) {            /* reset released: the peripheral starts recovering */
+        reset_ended_ms = mock_now();
+        reset_width_ms = reset_ended_ms - reset_started_ms;
         common[r] = (uint8_t)v;
     } else if (r < 16) {
         common[r] = (uint8_t)v;
@@ -242,7 +251,8 @@ static void mock_write(uint32_t r, uint32_t v)
             memcpy(s, ep_radr[0], 8);
             if (ep0_timeout)
                 regs[0][17] = 2;
-            else if (bus_dead || !d || !answer(d, s))
+            else if (bus_dead || !d || reset_width_ms < min_reset_ms ||
+                     mock_now() - reset_ended_ms < min_recovery_ms || !answer(d, s))
                 regs[0][17] = 0x10;                     /* no answer */
             else
                 regs[0][17] = 0;
@@ -250,6 +260,7 @@ static void mock_write(uint32_t r, uint32_t v)
             uint32_t mps = d && d->mps0 ? d->mps0 : 8u, n = rsp_len - rsp_pos;
             if (n > mps)
                 n = mps;
+            assert(ep_radr[0]);                        /* also makes device-only builds well-defined under GCC */
             memcpy(ep_radr[0], rsp + rsp_pos, n);
             rsp_pos += n;
             regs[0][22] = (uint8_t)n;
@@ -354,6 +365,7 @@ static void fm1_delay_ms(uint32_t ms) { (void)ms; }
 static volatile uint32_t render_peak;
 static volatile uint8_t render_busy;
 #include "../chip/usb.c"
+static uint32_t mock_now(void) { return fm1_ms; }
 
 #if FELUCCA_USB_HOST
 /* ---------------------------------------------------------- the tests --- */
@@ -362,6 +374,8 @@ static void connect(int which)
     devices_init();
     root = which;
     bus_dead = devctl_ls = ep0_timeout = 0;
+    min_reset_ms = min_recovery_ms = 0;
+    reset_started_ms = reset_ended_ms = reset_width_ms = 0;
     memset(common, 0, sizeof common);
     memset(regs, 0, sizeof regs);
     dflt = 0;
@@ -619,9 +633,48 @@ static void test_idle_hub(int with_stick)
            with_stick ? "with a stick" : "empty");
 }
 
+/* Model actual recovery time, not just a count of resets: repeating 30/30 ms can never satisfy this device. */
+static void test_slow_device(void)
+{
+    static const uint32_t recoveries[] = {100, 400, 1600};
+    static const uint32_t resets[] = {1, 3, 5};
+    for (unsigned i = 0; i < sizeof recoveries / sizeof recoveries[0]; i++) {
+        connect(KBD);
+        min_reset_ms = 50;
+        min_recovery_ms = recoveries[i];
+        host_on();
+        assert(enumerate() && uh.msg == UH_MSG_MIDI && root_resets == resets[i]);
+        assert(reset_width_ms >= min_reset_ms && dev[KBD].seen_set_cfg == 1);
+        usb_host_switch(0); usb_host_task(fm1_ms); uh.msg = 0;
+    }
+    connect(KBD);
+    min_reset_ms = 50;
+    min_recovery_ms = 2000;                            /* no attempt can satisfy this device */
+    host_on();
+    assert(!enumerate() && uh.d_step == 1 && uh.d_err == -1 && root_resets == 5);
+    uh.msg = 0;
+    uint32_t requests = setup_requests;
+    for (unsigned i = 0; i < 3000; i++) {              /* one minute idle: no second batch of five */
+        fm1_ms += 20;
+        uint32_t now = fm1_ms;
+        usb_host_task(now);
+        assert(now == fm1_ms && !uh.run && !uh.msg);
+    }
+    assert(root_resets == 5 && setup_requests == requests);
+    line_state = 0;
+    for (unsigned i = 0; i < 5; i++) { fm1_ms += 20; usb_host_task(fm1_ms); }
+    line_state = 2;
+    min_recovery_ms = 100;
+    assert(enumerate() && root_resets == 6);             /* unplug/replug rearms the bounded batch */
+    usb_host_switch(0); usb_host_task(fm1_ms); uh.msg = 0;
+    puts("USB host: 50 ms reset, 100/400/1600 ms peripheral recovery: found without extra resets: OK");
+    puts("USB host: no-answer error bounded to five resets; unplug/replug rearms recovery: OK");
+}
+
 static void test_failed_probe(void)
 {
     connect(-1);                                      /* a powered line with nothing answering EP0 */
+    uh.retries = 0;                                   /* do not inherit an exhausted retry count from another test */
     ep0_timeout = 1;
     host_on();
     assert(!enumerate() && uh.msg == UH_MSG_NOMIDI);
@@ -633,7 +686,7 @@ static void test_failed_probe(void)
         usb_host_task(now);
         assert(fm1_ms == now && !uh.run && !uh.msg);
     }
-    assert(root_resets == 1 && host_attaches == 1 && setup_requests == requests);
+    assert(root_resets == 5 && host_attaches == 1 && setup_requests == requests);
     usb_host_switch(0); usb_host_task(fm1_ms); uh.msg = 0;
 
     connect(HUB);
@@ -896,6 +949,7 @@ int main(void)
     test_no_midi();
     test_idle_hub(0);
     test_idle_hub(1);
+    test_slow_device();
     test_failed_probe();
     test_hub_synth_unplug();
     test_host_output(0);

@@ -30,6 +30,7 @@ enum { S_DEVCTL = 15, S_TXTYPE = 24, S_TXINTERVAL = 25, S_RXTYPE = 26, S_RXINTER
 enum { UH_MSG_NONE, UH_MSG_ON, UH_MSG_OFF, UH_MSG_MIDI, UH_MSG_NOMIDI, UH_MSG_LOW, UH_MSG_LOST };
 #define UH_FIRST_ADDR 1u
 #define UH_MAX_ERRORS 16u
+#define UH_ROOT_TRIES 5u                                /* bounded recovery for a silent root device */
 
 static uint8_t uh_rx[64 + 4] __attribute__((aligned(4)));
 static uint8_t uh_cfg[320];                                  /* a configuration, cut short if longer */
@@ -42,6 +43,7 @@ static struct {
     uint8_t hub_addr, hub_mps, hub_ports, hub_poll_port;
     uint8_t in_ep, out_mps, tx_count, tx_errors, line_idle;
     uint8_t msg;                                        /* one UH_MSG_* for the application */
+    uint8_t answered;                                   /* the root answered its first descriptor request */
     volatile uint8_t errors;
     uint32_t t_ms, retry_ms;
     uint32_t tx_ms, hub_poll_ms;
@@ -201,6 +203,8 @@ static int uh_probe(uint8_t depth, uh_midi_t *m)
     r = uh_ctl(0, 0x80, 6, 0x0100, 0, 8, d8, 8);        /* GET_DESCRIPTOR(device), first 8 bytes */
     if (r < 8)
         UH_NO(1, r);
+    if (!depth)
+        uh.answered = 1;
     mps = d8[7] == 16u || d8[7] == 32u || d8[7] == 64u ? d8[7] : 8u;
     cls = d8[4];
     uh.d_cls = cls;
@@ -397,18 +401,28 @@ static void uh_host_up(void)
 static void uh_connect(void)
 {
     uh_midi_t m;
+    uint32_t t;
+    int ok = 0;
     if (sie_rd(S_DEVCTL) & 0x20u) {                     /* low speed (FSDev is bit 6, LSDev bit 5) */
         if (!uh.tried)
             uh.msg = UH_MSG_LOW;                        /* said once per attach, as NO MIDI is */
         uh.tried = 1;
         return;
     }
-    sie_wr(S_POWER, 0x08u);                             /* bus reset */
-    uh_wait(30);
-    sie_wr(S_POWER, 0);
-    uh_wait(30);
-    uh.next_addr = UH_FIRST_ADDR;
-    if (uh_probe(0, &m)) {
+    /* Backport felucca-bsp 503f5099: reset for 50 ms, then allow 100..1600 ms of recovery.
+     * Repeating the old 30 ms recovery cannot help a peripheral that needs longer after every reset.
+     * Stop retrying the root once it has answered, including a hub whose downstream device fails. */
+    for (t = 0; t < UH_ROOT_TRIES; t++) {
+        sie_wr(S_POWER, 0x08u);
+        uh_wait(50);
+        sie_wr(S_POWER, 0);
+        uh_wait(100u << t);
+        uh.next_addr = UH_FIRST_ADDR;
+        uh.answered = 0;
+        if ((ok = uh_probe(0, &m)) || uh.answered)
+            break;
+    }
+    if (ok) {
         uh_start_ep(&m);
         uh.msg = UH_MSG_MIDI;
         uh.tried = 0;
@@ -417,7 +431,8 @@ static void uh_connect(void)
             uh.msg = UH_MSG_NOMIDI;                     /* said once per attach */
         uh.tried = 1;
         uh.tried_ms = fm1_ms;
-        if (uh.d_step == 8u || uh.d_step == 11u) uh.retries = 8;   /* it answered: no MIDI there, no point */
+        if (!uh.answered || uh.d_step == 8u || uh.d_step == 11u)
+            uh.retries = 8;                            /* silent root exhausted its bounded batch; do not multiply retries */
     }
 }
 
