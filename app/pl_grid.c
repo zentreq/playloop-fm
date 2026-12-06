@@ -302,7 +302,7 @@ static void pg_reset(void)
 }
 static void pg_event(int ch, int cc, int value)
 {
-    if (ch!=15 || plat_grid_state()!=2) return;
+    if (ch!=15 || wg_mode(SET.usb_only) || plat_grid_state()!=2) return;
     if (cc==112 && value==80) { pg_stage=1; pg_first=now_ms; return; }
     if (now_ms-pg_first>100u) pg_stage=0;
     if (pg_stage==1 && cc==113 && value==71) { pg_stage=2; return; }
@@ -419,7 +419,8 @@ static void sp_event(int ty, int ch, int d1, int d2)
     if (on) { sp_note = (uint8_t)d1; sp_ch = (uint8_t)ch; sp_vel = (uint8_t)d2; if (U.page == PG_SETUP) ui_mark_dirty(); }
     s = sp_step(d1);
     if (s < 0 || U.page == PG_SETUP) return;        /* (on SETUP the pads are only read) */
-    if (SET.usb_only == 4) {                        /* DRUM: the four middle pads play the tracks, K S over H P */
+    sp_live=1; /* receive can precede the first UI frame; reset must release it */
+    if (wg_drum(SET.usb_only)) {                        /* DRUM: the four middle pads play the tracks, K S over H P */
         int tr = s == 5 ? 0 : s == 6 ? 1 : s == 9 ? 2 : s == 10 ? 3 : -1;
         if (on && tr >= 0) {
             int vol = 1 + (int)(7.0f * pl_powf((float)d2 / 127.0f, 0.7f) + 0.5f);   /* the Pro MK3's curve: 1..8 */

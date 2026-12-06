@@ -464,13 +464,13 @@ static void knob_slots(kslot_t *k, char *cap, int capn, const char **hint)
         slot_label(&k[0], "Colors"); pl_strncpy(k[0].value, PALETTE_SHORT[SET.palette % PL_NPAL], 20);
         k[0].frac = (SET.palette * 2 + SET.invert) / (float)(PL_NPAL * 2 - 1);
         slot_label(&k[1], "USB out");
-        pl_strncpy(k[1].value, SET.usb_only == 4 ? "DRUM" : SET.usb_only == 3 ? "GRID" : SET.usb_only == 2 ? "STEMS" : SET.usb_only ? "ONLY" : "BOTH", 20);
-        k[1].frac = SET.usb_only / 4.0f;
+        pl_strncpy(k[1].value, SET.usb_only==6?"BT DRUM":SET.usb_only==5?"BT GRID":SET.usb_only==4?"DRUM":SET.usb_only==3?"GRID":SET.usb_only==2?"STEMS":SET.usb_only?"ONLY":"BOTH",20);
+        k[1].frac=SET.usb_only/(plat_bt_avail()?6.0f:4.0f);
         slot_label(&k[2], "LEDs"); pl_strncpy(k[2].value, SET.leds == 0 ? "OFF" : SET.leds == 1 ? "DIM" : "BRIGHT", 20);
         k[2].frac = SET.leds / 2.0f;
         {   /* Sync: the pulse (OFF PULSE PHONES), or an outside MIDI clock (FOLLOW; Bluetooth: BT LEAD, BT FOLLOW) */
             static const char *const SY[6] = {"OFF", "PULSE", "PHONES", "MIDI IN", "BT OUT", "BT IN"};
-            int top = plat_bt_avail() ? 5 : 3;
+            int top=plat_bt_avail() && !wg_mode(SET.usb_only)?5:3;
             float b = seq_ext_bpm();
             slot_label(&k[3], "Sync"); pl_strncpy(k[3].value, SY[SET.sync % 6], 20); k[3].frac = (float)SET.sync / (float)top;
             if (SET.sync >= 4) {
@@ -1678,7 +1678,7 @@ static void draw_band_content(int kind, int y)
             g_text(b, BAND_X, y + 18, C_INK);
         } else if (U.page == PG_SETUP) {               /* SETUP at rest: who made it */
             if (SET.usb_only >= 3) {                   /* GRID: what the port sees, all the time */
-                g_fmt(b, sizeof b, "%s: %s", plat_grid_model() == 4 ? "Grid" : "Launchpad", plat_grid_detail());
+                g_fmt(b, sizeof b, "%s: %s", wg_mode(SET.usb_only)?"BT":plat_grid_model()==4?"Grid":"Launchpad", plat_grid_detail());
                 g_text(b, BAND_X, y + 2, C_INK);
                 g_text(plat_grid_why()[0] ? plat_grid_why() : plat_grid_model() == 3 ? grid_pad_line()
                        : plat_grid_model() == 4 ? (plat_grid_cols() >= 16 ? "right half: morph, play, rec" : "play, rec: FM-1 keys") : "needs a powered hub", BAND_X, y + 18, C_INK);

@@ -42,8 +42,8 @@ static void parse_ad(ble_dev_t *d, const uint8_t *ad, uint32_t n)
                 d->name[k] = (char)(c >= 0x20u && c < 0x7Fu ? c : '?');
             }
             d->name[m] = 0;
-        } else if (type == 0x06u || type == 0x07u) {
-            for (k = 0; k + 16u <= len - 1u; k += 16u) {
+        } else if (type == 0x06u || type == 0x07u || type == 0x21u) {
+            for (k = 0; k + 16u <= len - 1u && (type != 0x21u || k == 0u); k += 16u) {
                 uint32_t j, eq = 1;
                 for (j = 0; j < 16u; j++)
                     eq &= ad[i + 2u + k + j] == MIDI_UUID_LE[j];

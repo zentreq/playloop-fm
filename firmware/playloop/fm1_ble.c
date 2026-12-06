@@ -123,52 +123,159 @@ static int bt_is_fm1(const char *n)
     return 0;
 }
 
-/* ---- the main loop: the radio's slice, the link kept, clock in and out */
+/* Main-loop BLE controller policy. Slot 0 can be a clock peer OR a pad,
+ * never both. This deliberately does not implement BLE LED transmission. */
+static uint8_t wg_role, wg_selected, wg_many, wg_addr[6], wg_type;
+static uint32_t wg_scan_at, wg_lost_at, wg_rx_drops, wg_report_base;
+static uint8_t wg_seen, wg_midi_seen, wg_matches, wg_discovering, wg_block;
+static uint32_t wg_prev_fatal,wg_prev_heap,wg_prev_fails;
+static uint8_t wg_fault_checked;
+static void wg_clear(void)
+{
+    static const uint8_t zero[6];
+    if (bt_pad_up || wg_role==2) grid_pad_link_reset();
+    bt_pad_up=0;wg_selected=0;wg_many=0;wg_role=0;
+    wg_seen=wg_midi_seen=wg_matches=wg_discovering=wg_block=0;wg_report_base=ble_ui_scan_reports();
+    ble_ui_slot_target(0,zero,0);
+    ble_ui_scan_want(0);
+    {
+        uint32_t f=irq_save();bt_out_on=0;bt_out_r=bt_out_w;irq_restore(f);
+    }
+}
+static const char *bt_pad_detail(void)
+{
+    static ble_ui_slot_t slot;
+    (void)ble_ui_slot(0,&slot);
+    if (bt_pad_up) {slot.name[23]=0;return slot.name;}
+    if (wg_block==2) return "last BT crash";
+    if (wg_block) return "MIDI failed";
+    if (wg_many) return "multiple pads";
+    switch (plat_bt_state()) {
+    case 1:return "radio starting";
+    case 3:return slot.st==BLE_UI_LS_DISCOVERING?"MIDI discovery":"connecting";
+    case 5:return "radio failed";
+    default:return wg_selected?"pad found":ble_ui_scan_active()?"scanning":"scan waiting";
+    }
+}
+static const char *bt_pad_why(void)
+{
+    static char msg[32];
+    uint32_t code=0;
+    const char *err=ble_last_error(&code);
+    if (bt_pad_up) return "";
+    if (wg_block==2) {
+        g_fmt(msg,sizeof msg,"fatal %d h%d a%d",(int)wg_prev_fatal,(int)wg_prev_heap,(int)wg_prev_fails);
+        return msg;
+    }
+    if (wg_block) {
+        if (err && *err) g_fmt(msg,sizeof msg,"%s %d",err,(int)code);
+        else g_fmt(msg,sizeof msg,"GATT lost r%d",(int)ble_ui_attempts());
+        return msg;
+    }
+    if (wg_many) return "turn other pads off";
+    if (wg_selected || plat_bt_state()==5) {
+        if (err && *err) g_fmt(msg,sizeof msg,"%s %d",err,(int)code);
+        else g_fmt(msg,sizeof msg,"try %d r%d",(int)ble_ui_attempts(),(int)(ble_ui_scan_reports()-wg_report_base));
+    } else g_fmt(msg,sizeof msg,"r%d n%d m%d p%d",(int)(ble_ui_scan_reports()-wg_report_base),
+                 (int)wg_seen,(int)wg_midi_seen,(int)wg_matches);
+    return msg;
+}
 static void bt_service(void)
 {
-    uint32_t pkt, budget = BT_OUT_Q;
-    ble_ui_slot_t sl;
-    int up;
+    static const uint8_t zero[6];
+    uint32_t pkt,budget=BT_OUT_Q;
+    ble_ui_slot_t sl={0};
+    int role=bt_want?(wg_mode(SET.usb_only)?2:1):0,up=0,has=0;
     if (!bt_ok) return;
-    if (bt_want && !bt_started && fm1_ms > 2000u) {   /* (switched on, or on from the settings: once the audio runs) */
-        ble_ui_role(0);                      /* the central (before the start: in force at once) */
-        ble_user_start();
-        bt_started = 1;
+    if (role!=wg_role) {
+        wg_clear();wg_role=(uint8_t)role;wg_scan_at=fm1_ms;wg_rx_drops=ble_midi_rx_drops();
+    }
+    if (role==2 && !wg_fault_checked) {
+        wg_fault_checked=1;
+        wg_prev_fatal=ble_ui_fatal(&wg_prev_heap,&wg_prev_fails);
+        if (wg_prev_fatal) wg_block=2;
+    }
+    /* A retained SDK fault is shown before another attempt. Exit to BOTH
+     * then reselect BT DRUM for an explicit retry. No automatic reboot loop. */
+    if (wg_block==2) {ble_service();return;}
+    if (bt_want && !bt_started && fm1_ms>2000u) {
+        ble_ui_role(0);ble_user_start();bt_started=1;
     }
     ble_service();
-    if (!bt_started) return;
-    up = ble_ui_slot(0, &sl) && sl.st == BLE_UI_LS_UP;
-    {   /* no target, or the one we had gone for 30 s: the strongest FM-1 around (looked for continuously until then) */
-        static const uint8_t Z[6];
-        static uint32_t lost_at;
-        int has = pl_memcmp(sl.addr, Z, 6) != 0;
-        if (up || !has) lost_at = fm1_ms;
-        if (!up && has && fm1_ms - lost_at > 30000u) { ble_ui_slot_target(0, Z, 0); has = 0; }
-        if (!up && !has) {
-            ble_ui_dev_t d;
-            uint32_t i, n = ble_ui_devs();
-            for (i = 0; i < n; i++)
-                if (ble_ui_dev(i, &d) && d.midi && bt_is_fm1(d.name)) {
-                    ble_ui_slot_target(0, d.addr, d.type);
-                    lost_at = fm1_ms;
-                    break;
-                }
+    if (!bt_started || !role) return;
+    if (!ble_ui_slot(0,&sl)) return;
+    sl.name[23]=0;
+    has=wg_selected;
+    /* Ignore an old link until the scheduler has disconnected it. */
+    up=has && sl.st==BLE_UI_LS_UP && !pl_memcmp(sl.addr,wg_addr,6) && sl.type==wg_type &&
+       (role==2?wg_peer(sl.name):bt_is_fm1(sl.name));
+    if (up) {wg_lost_at=fm1_ms;wg_discovering=0;}
+    if (role==2 && has && sl.st==BLE_UI_LS_DISCOVERING) wg_discovering=1;
+    if (role==2 && wg_discovering && sl.st==BLE_UI_LS_IDLE) {
+        /* Stop before the vendor scheduler retries an incomplete GATT exchange. */
+        wg_block=1;wg_discovering=0;wg_selected=0;has=0;
+        ble_ui_slot_target(0,zero,0);ble_ui_scan_want(0);grid_pad_link_reset();
+    }
+    if (wg_block) {ble_ui_scan_want(0);return;}
+    if (!up && has && fm1_ms-wg_lost_at>30000u) {
+        ble_ui_slot_target(0,zero,0);wg_selected=0;has=0;wg_scan_at=fm1_ms;
+    }
+    if (!has && sl.st==BLE_UI_LS_IDLE && fm1_ms-wg_scan_at>=1000u) {
+        ble_ui_dev_t d,chosen;
+        uint32_t i,n=ble_ui_devs(),count=0;
+        wg_scan_at=fm1_ms; /* bound scan-list enumeration to once per second */
+        wg_seen=wg_midi_seen=wg_matches=0;
+        for (i=0;i<n;++i) {
+            if (!ble_ui_dev(i,&d) || fm1_ms-d.seen_ms>5000u) continue;
+            d.name[23]=0;
+            ++wg_seen;
+            if (d.midi) ++wg_midi_seen;
+            if (role==2?wg_candidate(d.name,d.midi):(d.midi && bt_is_fm1(d.name))) {
+                if (!count) chosen=d;
+                ++count;
+            }
         }
-        ble_ui_scan_want(up ? 0 : has ? 1 : 2);
+        wg_matches=(uint8_t)count;
+        wg_many=(uint8_t)(role==2 && count>1);
+        if (count && !wg_many) {
+            pl_memcpy(wg_addr,chosen.addr,6);wg_type=chosen.type;wg_selected=1;has=1;
+            ble_ui_slot_target(0,wg_addr,wg_type);wg_lost_at=fm1_ms;
+        }
+    }
+    ble_ui_scan_want(up?0:has?1:2);
+    {
+        int pad_up=role==2 && up && !host_on && !host_want;
+        if (bt_pad_up!=pad_up) {grid_pad_link_reset();bt_pad_up=(uint8_t)pad_up;}
+        if (wg_rx_drops!=ble_midi_rx_drops()) {
+            wg_rx_drops=ble_midi_rx_drops();
+            if (role==2) {
+                grid_pad_link_reset();
+                /* The core ring has 64 entries. Discard its incomplete batch. */
+                unsigned i;for(i=0;i<64 && ble_midi_take(&pkt);++i){}
+            }
+        }
     }
     {
-        uint32_t f = irq_save();
-        bt_out_on = (uint8_t)up;
-        if (!up) bt_out_r = bt_out_w;
+        uint32_t f=irq_save();
+        bt_out_on=(uint8_t)(role==1 && up);
+        if (!bt_out_on) bt_out_r=bt_out_w;
         irq_restore(f);
     }
-    while (ble_midi_take(&pkt))              /* from the other FM-1: its clock (Sync BT IN); the rest is dropped */
-        if ((pkt & 15u) == 0xFu) seq_clock_in((uint8_t)(pkt >> 8), eng_now());
-    while (up && budget--) {
+    /* Bounded work and no message echo. BLE input is in the main loop. */
+    {
+        unsigned i;
+        for (i=0;i<32 && ble_midi_take(&pkt);++i) {
+            if (bt_pad_up && wg_packet(pkt))
+                grid_event((uint8_t)(pkt>>8),(uint8_t)(pkt>>16),(uint8_t)(pkt>>24));
+            else if (role==1 && up && SET.sync==5 && (pkt&15u)==15u)
+                seq_clock_in((uint8_t)(pkt>>8),eng_now());
+        }
+    }
+    while (role==1 && up && budget--) {
         int got;
-        uint32_t f = irq_save();
-        got = bt_out_r != bt_out_w;
-        if (got) { pkt = bt_out_q[bt_out_r % BT_OUT_Q]; bt_out_r++; }
+        uint32_t f=irq_save();
+        got=bt_out_r!=bt_out_w;
+        if (got) {pkt=bt_out_q[bt_out_r%BT_OUT_Q];bt_out_r++;}
         irq_restore(f);
         if (!got) break;
         ble_midi_out_pkt(pkt);
@@ -182,6 +289,7 @@ void plat_bt_enable(int on)
     if (!bt_ok || (on != 0) == bt_want) return;
     bt_want = (uint8_t)(on != 0);
     if (!bt_want && bt_started) {
+        wg_clear();
         ble_user_stop();
         bt_started = 0;                      /* (on again: ble_user_start wants the links back) */
     }

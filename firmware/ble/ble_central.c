@@ -347,6 +347,7 @@ static struct {
     uint16_t drops, tries;                          /* links lost; connects tried */
     char name[24];                                  /* the scanned name, at the connect */
 } sl[2];
+static uint32_t wg_gatt_results;
 static uint8_t disc_slot;                           /* the slot whose discovery runs (one at a time) */
 #if !defined(BLE_CONSOLE) || BLE_CONSOLE
 static uint32_t console_scan_until;                 /* the console's `ble scan`: one window */
@@ -484,9 +485,18 @@ static void cbk_packet_handler(uint8_t type, uint16_t channel, uint8_t *packet, 
         ble_op_multi_att_send_conn_handle(h, i, 1);   /* (client index: the slot) */
         user_client_init(h, search_ram, sizeof search_ram);
         disc_slot = (uint8_t)i;
+        wg_gatt_results=0;
         hs.s[i].st = HS_DISCOVERING;
         hs.s[i].deadline_ms = core_ms() + 10000u;
-        ble_op_search_profile_all();
+        {
+            int rc=ble_op_search_profile_all();
+            if (rc) {
+                set_err("GATT START", (uint32_t)rc);
+                ble_slot_failed((uint32_t)i);
+                hs.s[i].dropping=1;
+                ble_op_disconnect(h);
+            }
+        }
         break;
     case BLE_SDK_HCI_EVENT_DISCONNECTION_COMPLETE:   /* le_net_central.c 917: handle packet[3..4], reason packet[5] */
         h = (uint16_t)(packet[3] | packet[4] << 8);
@@ -498,6 +508,8 @@ static void cbk_packet_handler(uint8_t type, uint16_t channel, uint8_t *packet, 
             }
             sl[i].drops += hs.s[i].st == HS_UP;
             sl[i].last_reason = packet[5];
+            if (hs.s[i].st == HS_DISCOVERING && !err_text[0])
+                set_err("GATT DISCONNECT",packet[5]);
             sl[i].con = sl[i].midi = sl[i].fml = 0;
             ble_op_multi_att_send_conn_handle(0, i, 1);
             hs.s[i].st = HS_IDLE;
@@ -533,7 +545,7 @@ void ble_profile_init(void)
 {
     ble_stage(6);
     le_device_db_init();
-    ble_stack_gatt_role(0);                        /* SDK: 0 server, 1 client, 2 both. */
+    ble_stack_gatt_role(1);                        /* SDK: 0 server, 1 client, 2 both. */
     sm_init();
     sm_set_io_capabilities(BLE_SDK_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
     sm_set_authentication_requirements(0);
@@ -541,8 +553,8 @@ void ble_profile_init(void)
     sm_set_master_request_pair(0);
     sm_set_request_security(0);                    /* (the FM-1 never asks a host to pair) */
     sm_event_callback_set(sm_cb);
-    att_server_init(BLE_GATT_DB, att_read_cb, att_write_cb);
-    att_server_register_packet_handler(cbk_packet_handler);
+    gatt_client_init();
+    gatt_client_register_packet_handler(cbk_packet_handler);
     hci_event_callback_set(cbk_packet_handler);
     le_l2cap_register_packet_handler(cbk_packet_handler);
     ble_vendor_set_default_att_mtu(ATT_MTU);
@@ -606,12 +618,19 @@ static void sm_cb(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size
 void user_client_report_search_result(search_result_t *r)
 {
     uint32_t i = disc_slot;
-    if (role_now || hs.s[i].st != HS_DISCOVERING)
+    if (role_now || hs.s[i].st != HS_DISCOVERING || hs.s[i].dropping)
         return;
     if (r == 0 || r == (search_result_t *)-1) {  /* (void *)-1: the search is over */
         if (i == 0 && sl[0].midi) {
             static const uint8_t on[2] = {1, 0};   /* notifications on: the CCCD after the value */
-            ble_op_multi_att_send_data(sl[0].con, sl[0].midi + 1u, (void *)on, 2, BLE_SDK_ATT_OP_WRITE);
+            int rc=ble_op_multi_att_send_data(sl[0].con, sl[0].midi + 1u, (void *)on, 2, BLE_SDK_ATT_OP_WRITE);
+            if (rc) {
+                set_err("MIDI CCC", (uint32_t)rc);
+                ble_slot_failed(0);
+                hs.s[0].dropping=1;
+                ble_op_disconnect(sl[0].con);
+                return;
+            }
             hs.s[0].st = HS_UP;
             sl[0].nfail = 0;
             ctrl_up = 1;
@@ -626,6 +645,7 @@ void user_client_report_search_result(search_result_t *r)
         }
         return;
     }
+    ++wg_gatt_results;
     if (!r->characteristic.uuid16 && ble_is_midi_char(r->characteristic.uuid128))
         sl[i].midi = r->characteristic.value_handle;
     else if (!r->characteristic.uuid16 && ble_is_fml_char(r->characteristic.uuid128))
@@ -862,8 +882,10 @@ static void ble_host(void)                         /* ble_service, the host role
         ble_slot_failed(i);
         break;
     case BH_DROP:                                  /* its disconnection-complete makes it HS_IDLE */
-        if (hs.s[i].st == HS_DISCOVERING && hs.want && !hs.s[i].mismatch)
-            ble_slot_failed(i);                    /* (a discovery given up) */
+        if (hs.s[i].st == HS_DISCOVERING && hs.want && !hs.s[i].mismatch) {
+            set_err("GATT TIMEOUT",wg_gatt_results);
+            ble_slot_failed(i);
+        }                    /* (a discovery given up) */
         hs.s[i].dropping = 1;
         ble_op_disconnect(sl[i].con);
         break;
@@ -884,6 +906,16 @@ _Static_assert(BLE_LS_IDLE == HS_IDLE && BLE_LS_CONNECTING == HS_CONNECTING && B
                BLE_LS_UP == HS_UP, "ble_core.h's link states");
 uint32_t ble_ui_state(void) { return st; }
 const char *ble_ui_err(uint32_t *code) { return ble_err(code); }
+uint32_t ble_ui_scan_reports(void) { return scan.reports; }
+int ble_ui_scan_active(void) { return hs.scan_on != 0; }
+uint32_t ble_ui_attempts(void) { return sl[0].tries; }
+uint32_t ble_ui_fatal(uint32_t *heap,uint32_t *fails)
+{
+    *heap=0; *fails=0;
+    if (ble_diag.magic!=BLE_DIAG_MAGIC) return 0;
+    *heap=ble_diag.heap_high; *fails=ble_diag.alloc_fails;
+    return ble_diag.fatal;
+}
 uint32_t ble_ui_devs(void) { return ble_listed(); }
 int ble_ui_dev(uint32_t i, ble_ui_dev_t *out)
 {

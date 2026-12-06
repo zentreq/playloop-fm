@@ -39,6 +39,9 @@ static volatile uint8_t usb_only;
 static int32_t dac_gain = 128;
 /* USB: 0 BOTH (the device plays, the computer records the mix), 1 ONLY (the device silent while it records),
  * 2 STEMS (the device plays; the computer records 6 channels: K S H P and the master; re-enumerates) */
+static uint8_t bt_pad_up; /* main-loop only; zero in non-BLE builds */
+static const char *bt_pad_detail(void);
+static const char *bt_pad_why(void);
 static volatile uint8_t host_on, host_want;   /* the Launchpad: the port hosts it (SETUP > USB GRID) */
 void plat_set_usb_only(int mode)
 {
@@ -733,11 +736,12 @@ static void ota_commit(const uint8_t *parm)
 /* ------------------------------------------------------------ platform services */
 /* ------------------------------------------------------------ the Launchpad (USB host), as Tapform FM */
 /* SETUP > USB GRID asks, the main loop switches (after 20 ms). The pads come in through the MIDI input ring. */
-int plat_grid_state(void) { return !host_on ? 0 : usb_host_connected() ? 2 : 1; }
+int plat_grid_state(void) { return wg_mode(SET.usb_only)?(bt_pad_up?2:1):!host_on?0:usb_host_connected()?2:1; }
 static uint8_t grid_msg;                     /* the driver's last word: UH_MSG_* */
 static uint8_t mono_k, mono_w;               /* a monome grid on the port (pl_mono.h): 1 FTDI, 2 CDC; 8 / 16 columns, 0 until it answers */
 const char *plat_grid_detail(void)
 {
+    if (wg_mode(SET.usb_only)) return bt_pad_detail();
     if (!host_want) return "off";
     if (!host_on) return "switching";
     if (usb_host_connected()) {
@@ -761,6 +765,7 @@ const char *plat_grid_detail(void)
 int plat_grid_model(void)                    /* 0 Mini MK3 (and unknown Novation), 1 Pro MK3, 2 Launchpad X,
                                               * 3 any other MIDI device: a pad controller (M-VAVE SMC-PAD) */
 {
+    if (wg_mode(SET.usb_only)) return 3;
     if (mono_k) return 4;                    /* a monome grid: serial, whatever its vendor */
     if (uh.vid && uh.vid != 0x1235u) return 3;
     if (uh.vid == 0x1235u && uh.pid == 0x0123u) return 1;
@@ -770,18 +775,19 @@ int plat_grid_model(void)                    /* 0 Mini MK3 (and unknown Novation
 const char *plat_grid_why(void)              /* the failed step, for a report: step, result, class, EP0 size, length */
 {
     static char b[32];
+    if (wg_mode(SET.usb_only)) return bt_pad_why();
     if (!host_on || usb_host_connected() || !uh.d_step) return "";
     g_fmt(b, sizeof b, "step %d r%d c%d m%d l%d", uh.d_step, uh.d_err, uh.d_cls, uh.d_mps0, uh.d_len);
     return b;
 }
 int plat_grid_cols(void) { return mono_k ? mono_w : 0; }
-int plat_grid_room(void) { return host_on && usb_host_connected() ? (int)midi_out_room() : 0; }
+int plat_grid_room(void) { return !wg_mode(SET.usb_only) && host_on && usb_host_connected()?(int)midi_out_room():0; }
 void plat_grid_send(const uint8_t *b, int n)  /* one channel message (3 bytes) or a whole SysEx, to the port
                                               * that takes programmer mode: the MIDI port (Mini MK3 / X: cable 1,
                                               * after DAW; Pro MK3: cable 0, before DIN and DAW) */
 {
     uint32_t cab = plat_grid_model() == 1 || plat_grid_model() == 3 ? 0x00u : 0x10u;
-    if (!host_on) return;
+    if (!host_on || wg_mode(SET.usb_only)) return;
     if (mono_k) {                            /* a monome grid: a level set (0x18 x y level) as one serial word */
         if (n == 4 && b[0] == 0x18u) (void)midi_out_try(0x18u | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24);
         return;
@@ -827,7 +833,7 @@ static void host_service(uint32_t m)
         if (msg == UH_MSG_ON || msg == UH_MSG_OFF) grid_msg = 0;
         else if (msg) grid_msg = (uint8_t)msg;
     }
-    if (midi_usb_lost) { midi_usb_lost = 0; grid_pad_link_reset(); }
+    if (midi_usb_lost) { midi_usb_lost=0; if (!wg_mode(SET.usb_only)) grid_pad_link_reset(); }
     if (midi_in_overflow) { mi_r = mi_w; midi_in_overflow = 0; }
     while (mi_r != mi_w) {                   /* the input ring: the Launchpad's pads (else drained) */
         uint32_t p = midi_in_q[mi_r % MQ], at = midi_in_ms[mi_r % MQ];
@@ -838,8 +844,8 @@ static void host_service(uint32_t m)
             seq_clock_in((uint8_t)(p >> 8), eng_now() - (uint32_t)((float)(fm1_ms - at) * (FS_HZ / 1000.0f)));
             continue;
         }
-        if (host_on && src == 1u) grid_event((uint8_t)(p >> 8), (uint8_t)(p >> 16), (uint8_t)(p >> 24));
-        else if (host_on && src == 5u && mono_k)          /* a monome key: x, y (bit 7 down) */
+        if (!wg_mode(SET.usb_only) && host_on && src == 1u) grid_event((uint8_t)(p >> 8), (uint8_t)(p >> 16), (uint8_t)(p >> 24));
+        else if (!wg_mode(SET.usb_only) && host_on && src == 5u && mono_k)          /* a monome key: x, y (bit 7 down) */
             grid_mono_key((int)((p >> 16) & 0xFFu), (int)((p >> 24) & 0x7Fu), (int)((p >> 31) & 1u));
     }
 }
@@ -855,6 +861,8 @@ int plat_bt_avail(void) { return 0; }        /* (the plain build: no Bluetooth) 
 void plat_bt_enable(int on) { (void)on; }
 int plat_bt_state(void) { return 0; }
 const char *plat_bt_peer(void) { return ""; }
+static const char *bt_pad_detail(void) { return "unavailable"; }
+static const char *bt_pad_why(void) { return "requires BLE build"; }
 #endif
 void plat_midi_rt(uint8_t st)
 {

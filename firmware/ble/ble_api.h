@@ -57,6 +57,10 @@ typedef struct { uint8_t st, addr[6], type; uint8_t last_reason; uint16_t drops;
 #endif
 enum { BLE_UI_LS_IDLE, BLE_UI_LS_CONNECTING, BLE_UI_LS_DISCOVERING, BLE_UI_LS_UP };
 void ble_ui_role(int device);              /* 0 host (central), 1 device (advertise); switched once nothing goes on */
+uint32_t ble_ui_scan_reports(void);
+int ble_ui_scan_active(void);
+uint32_t ble_ui_attempts(void);
+uint32_t ble_ui_fatal(uint32_t *heap,uint32_t *fails);
 uint32_t ble_ui_devs(void);                /* the scan list, strongest first */
 int ble_ui_dev(uint32_t i, ble_ui_dev_t *out);
 void ble_ui_slot_target(uint32_t slot, const uint8_t addr[6], uint32_t type);   /* slot 0: a BLE-MIDI device */

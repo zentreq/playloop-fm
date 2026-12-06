@@ -30,9 +30,10 @@ static void demo_pattern(void)
  * sends the clock / follows its clock (the Bluetooth build) */
 void sync_apply(void)
 {
+    if (wg_mode(SET.usb_only) && SET.sync>=4) SET.sync=0;
     if (SET.sync > 3 && !plat_bt_avail()) SET.sync = 3;   /* (a save from the Bluetooth build) */
     eng_set_sync_out(SET.sync == 1 || (SET.sync == 2 && plat_headphones()));
-    plat_bt_enable(SET.sync >= 4);
+    plat_bt_enable(SET.sync>=4 || wg_mode(SET.usb_only));
 }
 
 void pl_app_init(float sample_rate, uint32_t ms)
@@ -54,7 +55,7 @@ void pl_app_init(float sample_rate, uint32_t ms)
     PL_DIAG_MARK(8);
     plat_set_palette(SET.palette, SET.invert);
     plat_set_leds_level(SET.leds);
-    plat_set_usb_only(SET.usb_only > 3 ? 3 : SET.usb_only);
+    plat_set_usb_only(wg_usb_mode(SET.usb_only));
     plat_set_screen_safe(SET.screen_safe);
     ui_init();
     now_ms = ms;
@@ -131,12 +132,11 @@ void pl_app_frame(const pl_input_t *in_raw, uint32_t ms)
     ui_frame(&in);
     grid_pump();                                 /* the Launchpad's lights */
     if (U.page == PG_SETUP && SET.usb_only >= 3) {   /* SETUP shows what the port sees: redraw when it changes */
-        static const char *last;
-        static char lastw[32];
+        static char last[32], lastw[32];
         const char *d = plat_grid_detail(), *w = plat_grid_why();
-        if (d != last || !pl_streq(w, lastw)) { last = d; pl_strncpy(lastw, w, sizeof lastw); ui_mark_dirty(); }
+        if (!pl_streq(d,last) || !pl_streq(w,lastw)) { pl_strncpy(last,d,sizeof last); pl_strncpy(lastw,w,sizeof lastw); ui_mark_dirty(); }
     }
-    if (U.page == PG_SETUP && SET.sync >= 3) {       /* the clock's tempo, Bluetooth's state: shown as they change */
+    if (U.page == PG_SETUP && (SET.sync>=3 || wg_mode(SET.usb_only))) {       /* the clock's tempo, Bluetooth's state: shown as they change */
         static int16_t last_b = -1;
         static int8_t last_s = -1;
         int b = (int)(seq_ext_bpm() + 0.5f), st = plat_bt_state();

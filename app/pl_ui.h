@@ -3,6 +3,7 @@
 #ifndef PL_UI_H
 #define PL_UI_H
 #include "pl_app.h"
+#include "pl_wireless.h"
 
 /* pages, in the order OCT- / OCT+ walk them */
 enum { PG_STEP, PG_TRACK, PG_PITCH, PG_GROOVE, PG_SOUND, PG_SYNTH, PG_RANDOM, PG_FX, PG_MIX, PG_PATTERN, PG_SONG,

@@ -356,9 +356,15 @@ static void knob(int k, int d)
             SET.palette = (uint8_t)(c / 2); SET.invert = (uint8_t)(c & 1);
             plat_set_palette(SET.palette, SET.invert);
         }
-        else if (k == 1) { SET.usb_only = (uint8_t)pl_clampi(SET.usb_only + d, 0, 4); plat_set_usb_only(SET.usb_only > 3 ? 3 : SET.usb_only); }
+        else if (k == 1) {
+            int old=SET.usb_only;
+            SET.usb_only=(uint8_t)pl_clampi(old+d,0,plat_bt_avail()?6:4);
+            if (old!=SET.usb_only && (wg_mode(old) || wg_mode(SET.usb_only))) grid_pad_link_reset();
+            plat_set_usb_only(wg_usb_mode(SET.usb_only));
+            sync_apply();
+        }
         else if (k == 2) { SET.leds = (uint8_t)pl_clampi(SET.leds + d, 0, 2); plat_set_leds_level(SET.leds); }
-        else { SET.sync = (uint8_t)pl_clampi(SET.sync + d, 0, plat_bt_avail() ? 5 : 3); sync_apply(); }
+        else { SET.sync = (uint8_t)pl_clampi(SET.sync + d, 0, plat_bt_avail() && !wg_mode(SET.usb_only) ? 5 : 3); sync_apply(); }
         U.full_redraw = 1;
         break;
     default:
@@ -646,8 +652,8 @@ void ui_grid_pad(int ch, int vel)
 void ui_grid_padmode(void)               /* the pad controller: punch-ins <-> finger drumming */
 {
     if (SET.usb_only < 3) return;
-    SET.usb_only = SET.usb_only == 4 ? 3 : 4;
-    toast(SET.usb_only == 4 ? "pads: drum" : "pads: punch-ins");
+    SET.usb_only=(uint8_t)(wg_mode(SET.usb_only)?(SET.usb_only==6?5:6):(SET.usb_only==4?3:4));
+    toast(wg_drum(SET.usb_only) ? "pads: drum" : "pads: punch-ins");
     U.full_redraw = 1;
 }
 void ui_grid_rec(void)

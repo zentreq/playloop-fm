@@ -55,17 +55,17 @@ const char *plat_version(void) { return "PLAYLOOP FM 1.1 (SIM)"; }
 void plat_set_palette(int idx, int inv) { palette = idx; invert = inv; }
 void plat_set_leds_level(int lv) { (void)lv; }
 /* the Launchpad (SETUP > USB GRID): connected at once; programmer mode and RGB SysEx land in lp[] (as Tapform FM) */
-static int grid_want, lp_prog_seen, sim_model, sim_cols;
+static int grid_want, lp_prog_seen, sim_model, sim_cols, sim_pad_link;
 static uint8_t mono_lv[16][8];                /* a monome grid's levels (model 4), x, y */
 static int mono_sent;
 
 static uint32_t lp[100];
 void plat_set_usb_only(int on) { grid_want = on == 3; if (!grid_want) lp_prog_seen = 0; }
 int plat_grid_cols(void) { return sim_model == 4 ? sim_cols : 0; }
-int plat_grid_state(void) { return grid_want ? 2 : 0; }
-int plat_grid_room(void) { return grid_want ? 56 : 0; }
+int plat_grid_state(void) { return wg_mode(SET.usb_only)?(sim_pad_link?2:1):grid_want?2:0; }
+int plat_grid_room(void) { return !wg_mode(SET.usb_only) && grid_want?56:0; }
 const char *plat_grid_why(void) { return ""; }
-int plat_grid_model(void) { return sim_model; }
+int plat_grid_model(void) { return wg_mode(SET.usb_only)?3:sim_model; }
 const char *plat_grid_detail(void) { return grid_want ? "connected" : "off"; }
 void plat_grid_send(const uint8_t *m, int n)
 {
@@ -392,6 +392,18 @@ int main(int argc, char **argv)
             for (k=0;k<16;++k) tr->s[k].on=(k==0 || k==5 || k==15);
         }
         else if (!strcmp(cmd, "pgstate")) printf("state %d %d %d %d\n",Q.playing,CH[Q.cur].shown,Q.cur,SET.usb_only);
+        else if (!strcmp(cmd,"wgconnect")) {
+            int next=atoi(a)!=0;
+            if (next!=sim_pad_link) grid_pad_link_reset();
+            sim_pad_link=next;
+        }
+        else if (!strcmp(cmd,"wgpacket")) {
+            uint32_t st=(uint32_t)atoi(a),d1=(uint32_t)atoi(b),d2=(uint32_t)atoi(arg3);
+            uint32_t pkt=(st>>4)|(st<<8)|(d1<<16)|(d2<<24);
+            if (wg_mode(SET.usb_only) && sim_pad_link && wg_packet(pkt))
+                grid_event((uint8_t)st,(uint8_t)d1,(uint8_t)d2);
+        }
+        else if (!strcmp(cmd,"wgstatus")) printf("wgstatus %d %d %d\n",SET.usb_only,SET.sync,grid_want);
         else if (!strcmp(cmd, "pad")) grid_event((uint8_t)(atoi(b) ? 0x99 : 0x89), (uint8_t)atoi(a), (uint8_t)(atoi(b) ? (n >= 4 ? atoi(arg3) : 100) : 0));   /* pad NOTE 1|0, ch 10 */
         else if (!strcmp(cmd, "lpshot")) lpshot(outdir, a);
         else if (!strcmp(cmd, "song")) { int k; printf("song"); for (k = 0; k < SLOTS; k++) printf(" %d", S.song[k]); printf(" | page %d\n", U.page); }
