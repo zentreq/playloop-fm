@@ -127,6 +127,7 @@ int plat_grid_room(void);                /* free output slots, USB-MIDI packets 
 void plat_grid_send(const uint8_t *msg, int n);   /* 3 bytes, or a SysEx F0 .. F7 */
 /* the Launchpad: the app (pl_grid.c) */
 void grid_event(uint8_t status, uint8_t d1, uint8_t d2);   /* a pad or button, from the target's main loop */
+void grid_pad_link_reset(void);            /* invalidate Pocket Grid session on USB link loss */
 void grid_pump(void);                    /* the LEDs that changed, once a frame */
 /* what its pads do (pl_ui.c) */
 void ui_grid_step(int w);                /* a step of the current track: set / clear */

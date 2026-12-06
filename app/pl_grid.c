@@ -262,7 +262,7 @@ static void compose(void)
  * The velocity of a pad sets how strong its punch-in is while held (the first pad held; back to the crank on release).
  * Aftertouch (poly or channel pressure) on that pad pushes it further, up to full; easing off goes back to the
  * velocity's level.
- * No LEDs: the SMC-PAD does not take lighting commands over MIDI, so there is no running light to show steps. */
+ * Ordinary pads have no LED feedback. Pocket Grid v2 announces support for the optional MIDI CC protocol. */
 #define SP_BASE 36
 static uint8_t sp_note = 255, sp_ch = 9, sp_vel, sp_live;
 static int8_t sp_amt = -1;
@@ -288,10 +288,104 @@ static int sp_step(int note)                         /* a pad's punch-in 0..15, 
     if (i < 0 || i > 15) return -1;
     return (3 - i / 4) * 4 + i % 4;
 }
+/* Pocket Grid v2: device-initiated capability announcement, bounded LED queue, leased session.
+ * Never emit feedback to an ordinary pad that has not sent the complete signature. */
+static uint8_t pg_stage, pg_active, pg_skin, pg_cache[16], pg_drum[4];
+static uint8_t pg_mirror, pg_next;
+static uint32_t pg_first, pg_seen, pg_ack;
+static void pg_reset(void)
+{
+    pg_stage=pg_active=pg_mirror=pg_next=0;
+    pg_skin=255;
+    pl_memset(pg_cache,255,sizeof pg_cache);
+    pl_memset(pg_drum,0,sizeof pg_drum);
+}
+static void pg_event(int ch, int cc, int value)
+{
+    if (ch!=15 || plat_grid_state()!=2) return;
+    if (cc==112 && value==80) { pg_stage=1; pg_first=now_ms; return; }
+    if (now_ms-pg_first>100u) pg_stage=0;
+    if (pg_stage==1 && cc==113 && value==71) { pg_stage=2; return; }
+    if (pg_stage==2 && cc==114 && value==2) {
+        if (!pg_active) { pg_reset(); pg_active=1; pg_ack=now_ms-500u; }
+        pg_seen=now_ms;
+    }
+    pg_stage=0;
+}
+static void pg_cc(int cc, int value)
+{
+    uint8_t msg[3]={0xbf,(uint8_t)cc,(uint8_t)value};
+    plat_grid_send(msg,3);
+}
+/* Mirrors the actual draw_steps() selection, not an independently running counter.
+ * The selected screen cell uses top-left coordinates; notes count bottom-up.
+ * An inactive track-length tail is dark; the current head overrides even a lit step. */
+static int pg_step_page(void)
+{
+    return !U.help && !U.nav && !ui_fx_held() &&
+        (U.page==PG_STEP || U.page==PG_PITCH || U.page==PG_GROOVE ||
+         U.page==PG_SOUND || U.page==PG_RANDOM);
+}
+static int pg_step_level(int f)
+{
+    const track_t *tr=&S.pat[Q.cur_slot].t[Q.cur];
+    if (f>=tr->len || (Q.playing && f==CH[Q.cur].shown)) return 0;
+    if (tr->s[f].on) return ch_silent(Q.cur)?6:15;
+    return f%4==0?4:3;
+}
+static int pg_scene(void)
+{
+    int fx=Q.focus_fx;
+    if (fx<0 || fx>=NFX || !Q.fx_live[fx])
+        for (fx=0;fx<NFX && !Q.fx_live[fx];++fx) {}
+    if (fx>=NFX) return 0;
+    scene8(fx,ui_fx_clock(fx)); /* same scene and clock used by the Launchpad */
+    return 1;
+}
+static int pg_scene_level(int f)
+{
+    int x=(f%4)*2, y=(f/4)*2, mask=3<<x;
+    return ((m8[y]|m8[y+1])&mask)?15:0;
+}
+static void pg_pump(void)
+{
+    int i, p, room=plat_grid_room(), budget=4, steps, scene, skin;
+    if (!pg_active) return;
+    if (now_ms-pg_seen>=2500u) { pg_reset(); return; }
+    if (SET.usb_only!=3) pg_mirror=0;
+    if (room<=0) return;
+    scene=SET.usb_only==3 && pg_mirror && pg_scene();
+    steps=SET.usb_only==3 && pg_mirror && !scene && pg_step_page();
+    skin=steps?0:SET.palette;
+    if (now_ms-pg_ack>=500u) {
+        pg_cc(34,42); pg_ack=now_ms; --room; --budget;
+    }
+    if (room>0 && budget>0 && pg_skin!=skin) {
+        pg_skin=(uint8_t)skin; pg_cc(32,pg_skin); --room; --budget;
+    }
+    /* Rotate the search origin: scene animation cannot starve the last row. */
+    p=pg_next;
+    for (i=0;i<16 && room>0 && budget>0;++i) {
+        int f=sp_step(SP_BASE+p), v=16;
+        if (SET.usb_only==4) {
+            int tr=f==5?0:f==6?1:f==9?2:f==10?3:-1;
+            v=tr<0?2:(pg_drum[tr] || U.pad_flash[tr])?15:6;
+        } else if (Q.fx_live[f]) v=17;
+        else if (scene) v=pg_scene_level(f);
+        else if (steps) v=pg_step_level(f);
+        else if (Q.playing && ((Q.shown_bits>>f)&1u)) v=7;
+        if (pg_cache[p]!=v) {
+            pg_cc(16+p,v); pg_cache[p]=(uint8_t)v; --room; --budget;
+        }
+        p=(p+1)&15;
+    }
+    pg_next=(uint8_t)p;
+}
 static uint8_t sp_corner, sp_swap;                  /* bottom corners held (bit 0 left, 1 right); the swap done */
 static void sp_event(int ty, int ch, int d1, int d2)
 {
     int on = ty == 0x90 && d2 > 0, s;
+    if (ty==0xB0) { pg_event(ch,d1,d2); return; }
     if ((ty == 0x90 || ty == 0x80) && (d1 == SP_BASE || d1 == SP_BASE + 3)) {   /* both bottom corners at once: swap modes */
         uint8_t bit = (uint8_t)(d1 == SP_BASE ? 1 : 2);
         if (on) sp_corner |= bit; else sp_corner &= (uint8_t)~bit;
@@ -300,7 +394,11 @@ static void sp_event(int ty, int ch, int d1, int d2)
             sp_swap = 1;
             for (i = 0; i < NFX; i++) if (Q.fx_live[i]) ui_grid_fx(i, 0);
             if (sp_amt >= 0) { sp_amt = -1; ui_grid_amount(0, 0.0f); }
-            ui_grid_padmode();
+            if (pg_active && SET.usb_only==4) {
+                ui_grid_padmode(); pg_mirror=1; toast("pads: mirror");
+            } else if (pg_active && pg_mirror) {
+                pg_mirror=0; toast("pads: punch-ins");
+            } else ui_grid_padmode();
             return;
         }
         if (sp_corner == 0) sp_swap = 0;
@@ -326,6 +424,7 @@ static void sp_event(int ty, int ch, int d1, int d2)
         if (on && tr >= 0) {
             int vol = 1 + (int)(7.0f * pl_powf((float)d2 / 127.0f, 0.7f) + 0.5f);   /* the Pro MK3's curve: 1..8 */
             ui_grid_pad(tr, vol);
+            pg_drum[tr]=6;
         }
         return;
     }
@@ -348,10 +447,16 @@ static void sp_pump(int st)
         if (sp_live) for (i = 0; i < NFX; i++) if (Q.fx_live[i]) ui_grid_fx(i, 0);
         if (sp_amt >= 0) { sp_amt = -1; ui_grid_amount(0, 0.0f); }
         sp_live = 0;
+        sp_corner=sp_swap=0;
+        pg_reset();
         return;
     }
     sp_live = 1;
+    pg_pump();
+    for (i=0;i<4;++i) if (pg_drum[i]) --pg_drum[i];
 }
+
+void grid_pad_link_reset(void) { sp_pump(0); }
 
 void grid_mono_key(int x, int y, int down)           /* a monome key: the Launchpad's pad or button it stands for */
 {

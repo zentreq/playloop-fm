@@ -827,7 +827,7 @@ static void host_service(uint32_t m)
         if (msg == UH_MSG_ON || msg == UH_MSG_OFF) grid_msg = 0;
         else if (msg) grid_msg = (uint8_t)msg;
     }
-    if (midi_usb_lost) midi_usb_lost = 0;
+    if (midi_usb_lost) { midi_usb_lost = 0; grid_pad_link_reset(); }
     if (midi_in_overflow) { mi_r = mi_w; midi_in_overflow = 0; }
     while (mi_r != mi_w) {                   /* the input ring: the Launchpad's pads (else drained) */
         uint32_t p = midi_in_q[mi_r % MQ], at = midi_in_ms[mi_r % MQ];

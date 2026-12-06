@@ -70,6 +70,7 @@ const char *plat_grid_detail(void) { return grid_want ? "connected" : "off"; }
 void plat_grid_send(const uint8_t *m, int n)
 {
     int i;
+    if (sim_model==3 && n==3 && m[0]==0xbf) { printf("pg %u %u\n",m[1],m[2]); return; }
     if (sim_model == 4) {                      /* a monome grid: level sets only (0x18 x y level) */
         if (n != 4 || m[0] != 0x18 || m[1] >= sim_cols || m[2] > 7 || m[3] > 15) { printf("bad monome word %02x n=%d\n", m[0], n); exit(1); }
         mono_lv[m[1]][m[2]] = m[3];
@@ -380,6 +381,17 @@ int main(int argc, char **argv)
             printf("mono %d cols, %d words\n", sim_cols, mono_sent);
             for (y = 0; y < 8; y++) { for (x = 0; x < sim_cols; x++) putchar("0123456789abcdef"[mono_lv[x][y]]); putchar('\n'); }
         }
+        else if (!strcmp(cmd, "pgcc")) grid_event(0xbf,(uint8_t)atoi(a),(uint8_t)atoi(b));
+        else if (!strcmp(cmd, "pgskin")) SET.palette=(uint8_t)atoi(a);
+        else if (!strcmp(cmd, "pglink")) { grid_pad_link_reset(); grid_want=atoi(a); SET.usb_only=grid_want?3:0; sim_model=3; }
+        else if (!strcmp(cmd, "pgmark")) printf("mark %s\n",a);
+        else if (!strcmp(cmd, "pgfixture")) {
+            int k;
+            track_t *tr=&S.pat[Q.cur_slot].t[Q.cur];
+            U.page=PG_STEP; tr->len=16;
+            for (k=0;k<16;++k) tr->s[k].on=(k==0 || k==5 || k==15);
+        }
+        else if (!strcmp(cmd, "pgstate")) printf("state %d %d %d %d\n",Q.playing,CH[Q.cur].shown,Q.cur,SET.usb_only);
         else if (!strcmp(cmd, "pad")) grid_event((uint8_t)(atoi(b) ? 0x99 : 0x89), (uint8_t)atoi(a), (uint8_t)(atoi(b) ? (n >= 4 ? atoi(arg3) : 100) : 0));   /* pad NOTE 1|0, ch 10 */
         else if (!strcmp(cmd, "lpshot")) lpshot(outdir, a);
         else if (!strcmp(cmd, "song")) { int k; printf("song"); for (k = 0; k < SLOTS; k++) printf(" %d", S.song[k]); printf(" | page %d\n", U.page); }
