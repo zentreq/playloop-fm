@@ -40,3 +40,7 @@ My initial port compiled, but the upstream safety check refused packaging: 3,968
 ## USB8 initial hardware report
 
 2026-12-06: the USB8 candidate built successfully (run [47699792553](https://github.com/zentreq/playloop-fm/actions/runs/47699792553)); target RAM used 49,056 B of 53,248 B, leaving 4,192 B, above the unchanged 4,096 B safety threshold. Artifact 16009280113 contains the 610,286-byte FWSC with identity FM-1_97010301. My limited testing of USB8 after installation showed no bugs. I have not yet completed per-feature acceptance tests or a long-duration stability assessment. USB7 remains my earlier hardware-confirmed wireless-control baseline. I have not separately hardware-tested the focused upstream BLE fix, which is a subset of the working integration.
+
+## Dual-role validation candidate
+
+Following PerplexOn's review of PR #1, I restored the upstream GATT server alongside the central client and configured one master plus one slave link. This test branch preserves my working USB8 branch as a fallback. The focused PR carries only the two BLE source changes. The test candidate includes the existing pad modes so I can check actual wireless pad control, then leave pad mode and test the original FM-1 peripheral role with a host. I have not yet performed either hardware test on the dual-role build. The original memory checks remain mandatory; no candidate is published if they fail. Sequential role tests do not imply simultaneous connections are supported.
