@@ -44,3 +44,7 @@ My initial port compiled, but the upstream safety check refused packaging: 3,968
 ## Dual-role validation candidate
 
 Following PerplexOn's review of PR #1, I restored the upstream GATT server alongside the central client and configured one master plus one slave link. This test branch preserves my working USB8 branch as a fallback. The focused PR carries only the two BLE source changes. The test candidate includes the existing pad modes so I can check actual wireless pad control, then leave pad mode and test the original FM-1 peripheral role with a host. I have not yet performed either hardware test on the dual-role build. The original memory checks remain mandatory; no candidate is published if they fail. Sequential role tests do not imply simultaneous connections are supported.
+
+## Dual6 validated sequential-role baseline
+
+See [DUAL6-VALIDATION.md](DUAL6-VALIDATION.md) for the latest hardware acceptance results, limitations, and reproducible build.

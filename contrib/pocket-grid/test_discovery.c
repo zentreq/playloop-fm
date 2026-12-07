@@ -23,11 +23,21 @@ static void irq_restore(uint32_t f){(void)f;}
 static void grid_pad_link_reset(void){++resets;}
 static void grid_event(uint8_t st,uint8_t a,uint8_t b){assert(st==0x99&&a==48&&b==100);++events;}
 static uint32_t eng_now(void){return 0;}
+static int clock_resets;
+static void seq_ble_clock_reset(void){if(SET.sync==5)++clock_resets;}
+static float eng_sr(void){return 44100.0f;}
 static void seq_clock_in(uint8_t st,uint32_t now){(void)st;(void)now;++clock_events;}
 static int bt_is_fm1(const char *n){return !strncmp(n,"FOMAJAM",7);}
 static void g_fmt(char *out,int n,const char *fmt,...){va_list v;va_start(v,fmt);vsnprintf(out,(size_t)n,fmt,v);va_end(v);}
 static int plat_bt_state(void){return slot.st==BLE_UI_LS_UP?4:slot.st!=BLE_UI_LS_IDLE?3:2;}
-void ble_ui_role(int device){assert(device==0);}
+static int device_role;
+static ble_status_t device_status=BLE_STATUS_ADVERTISING;
+static int sent;
+static uint32_t epoch;
+uint32_t ble_midi_link_epoch(void){return epoch;}
+void ble_ui_role(int device){device_role=device;}
+uint32_t ble_ui_role_now(void){return (uint32_t)device_role;}
+ble_status_t ble_get_status(void){return device_status;}
 void ble_user_start(void){}
 void ble_service(void){}
 void ble_ui_slot_target(uint32_t i,const uint8_t a[6],uint32_t t){
@@ -50,8 +60,11 @@ int ble_ui_dev(uint32_t i,ble_ui_dev_t *out){
 }
 int ble_ui_slot(uint32_t i,ble_ui_slot_t *out){assert(i==0);*out=slot;return 1;}
 uint32_t ble_midi_rx_drops(void){return 0;}
+uint32_t ble_pad_rx_count(uint32_t *raw){*raw=0;return 0;}
 int ble_midi_take(uint32_t *p){if(!have_incoming)return 0;*p=incoming;have_incoming=0;return 1;}
-void ble_midi_out_pkt(uint32_t p){(void)p;assert(!"no MIDI output to pad");}
+static uint32_t mock_ts=0xffffffffu;
+int ble_midi_take_timed(uint32_t *p,uint32_t *ts){*ts=mock_ts;return ble_midi_take(p);}
+void ble_midi_out_pkt(uint32_t p){assert(device_role==1 && p==0xf80fu);++sent;}
 #include "wireless_service.c"
 static const uint8_t uuid[]={0x00,0xC7,0xC4,0x4E,0xE3,0x6C,0x51,0xA7,0x33,0x4B,0xE8,0xED,0x5A,0x0E,0xB8,0x03};
 static const uint8_t star[]={15,9,'S','T','A','R','R','Y','P','A','D',' ','M','I','N','I'};
@@ -77,6 +90,7 @@ int main(void){
     assert(!strcmp(bt_pad_detail(),"MIDI discovery"));
     slot.st=BLE_UI_LS_UP;packet();bt_service();assert(events==1&&bt_pad_up);
     assert(!strcmp(bt_pad_detail(),"STARRYPAD MINI"));
+    assert(!strcmp(bt_pad_why(),"press pad rx0 raw0"));
     slot.st=BLE_UI_LS_IDLE;int old=resets;bt_service();assert(!bt_pad_up&&resets>old);
     assert(!clock_events);
     /* Fresh, multiple recognized advertisements must not auto-select. */
@@ -101,6 +115,28 @@ int main(void){
     bt_want=1;bt_service();assert(wg_block==2&&!bt_started);
     assert(!strcmp(bt_pad_detail(),"last BT crash"));
     assert(!strcmp(bt_pad_why(),"fatal 1 h12000 a1"));
-    puts("PASS: discovery, GATT gate, multiple pads, disconnect, failed-GATT retry stop, retained fault");
+    /* The actual service switches to the peripheral for clock modes. */
+    bt_want=0;bt_service();mock_fatal=0;wg_fault_checked=0;
+    SET.usb_only=0;SET.sync=5;bt_want=1;
+    bt_service();assert(device_role==1 && !scanning && !bt_pad_up);
+    device_status=BLE_STATUS_CONNECTED;
+    incoming=0xf80fu;have_incoming=1;bt_service();
+    assert(clock_events==1 && !bt_out_on && wg_f8==1 && wg_f8_ts==0);
+    int reset_before=clock_resets;
+    ++epoch;bt_service();assert(clock_resets==reset_before+1 && wg_f8==0 && wg_f8_ts==0);
+    bt_service();assert(clock_resets==reset_before+1);
+    device_status=BLE_STATUS_ADVERTISING;bt_service();
+    assert(clock_resets==reset_before+2);
+    device_status=BLE_STATUS_CONNECTED;++epoch;bt_service();
+    assert(clock_resets==reset_before+3);
+    incoming=0xf80fu;have_incoming=1;mock_ts=0;bt_service();
+    assert(wg_f8==1 && wg_f8_ts==1);
+    incoming=0xfa0fu;have_incoming=1;bt_service();
+    assert(wg_f8==1 && wg_f8_ts==1);
+    SET.sync=4;bt_service();assert(bt_out_on);
+    bt_out_q[0]=0xf80fu;bt_out_r=0;bt_out_w=1;bt_service();assert(sent==1);
+    device_status=BLE_STATUS_ADVERTISING;bt_service();assert(!bt_out_on);
+    SET.usb_only=5;SET.sync=0;bt_service();assert(device_role==0 && !bt_out_on);
+    puts("PASS: central regression and peripheral clock routing");
     return 0;
 }

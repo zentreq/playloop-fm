@@ -47,6 +47,10 @@ void ble_midi_out_pkt(uint32_t usb_midi_pkt);
 /* Drain cable-0 USB-MIDI events after ble_service; 1 = packet, 0 = empty.
  * Disconnect discards stale input. Supports incoming SysEx as USB-MIDI chunks. */
 int ble_midi_take(uint32_t *usb_midi_pkt);
+/* Sender timestamp for realtime events, UINT32_MAX if absent. */
+int ble_midi_take_timed(uint32_t *pkt, uint32_t *ts);
+uint32_t ble_midi_link_epoch(void);
+uint32_t ble_pad_rx_count(uint32_t *raw);
 uint32_t ble_midi_rx_drops(void);
 uint32_t ble_midi_tx_drops(void);
 /* PlayLoop FM: the host role (Hortator's, as ble_core.h has it; the same layouts): scan, pick, connect, keep the
@@ -56,6 +60,7 @@ typedef struct { uint8_t addr[6], type, midi; int8_t rssi; char name[24]; uint32
 typedef struct { uint8_t st, addr[6], type; uint8_t last_reason; uint16_t drops; char name[24]; } ble_ui_slot_t;
 #endif
 enum { BLE_UI_LS_IDLE, BLE_UI_LS_CONNECTING, BLE_UI_LS_DISCOVERING, BLE_UI_LS_UP };
+uint32_t ble_ui_role_now(void);
 void ble_ui_role(int device);              /* 0 host (central), 1 device (advertise); switched once nothing goes on */
 uint32_t ble_ui_scan_reports(void);
 int ble_ui_scan_active(void);

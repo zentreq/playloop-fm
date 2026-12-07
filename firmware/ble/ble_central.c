@@ -348,6 +348,10 @@ static struct {
     char name[24];                                  /* the scanned name, at the connect */
 } sl[2];
 static uint32_t wg_gatt_results;
+enum { WG_GATT_IDLE, WG_GATT_WAIT_SEARCH, WG_GATT_SEARCH, WG_GATT_WAIT_CCC,
+       WG_GATT_RETRY_CCC, WG_GATT_DONE };
+static uint8_t wg_gatt_phase;
+static uint32_t wg_gatt_at, wg_raw_rx, wg_midi_rx;
 static uint8_t disc_slot;                           /* the slot whose discovery runs (one at a time) */
 #if !defined(BLE_CONSOLE) || BLE_CONSOLE
 static uint32_t console_scan_until;                 /* the console's `ble scan`: one window */
@@ -358,6 +362,7 @@ static const char *err_text = "";                   /* the last error (ble_err) 
 static uint32_t err_code;
 static uint8_t att_ram[BLE_SDK_ATT_CTRL_BLOCK_SIZE + ATT_MTU + 1024u] __attribute__((aligned(4)));   /* (all links' sends) */
 static uint8_t search_ram[512] __attribute__((aligned(4)));
+static uint32_t ring_epoch;
 static uint32_t ring[64], ring_h, ring_t, ring_lost;   /* BLE-MIDI as USB-MIDI packets, to the main loop */
 /* FM-Link (the core's bt_fml.c, fmlink.c): its messages in, each with the TIMER4 tick it came at (the offset between
  * two FM-1s is measured from these), to the main loop (ble_service: core_fml_rx); out by ble_fml_send */
@@ -372,7 +377,10 @@ static void set_deadline(uint32_t ms) { deadline_ms = core_ms() + ms; }
 
 static void ring_put(void *ctx, uint32_t pkt)
 {
-    (void)ctx;
+    const ble_midi_t *m=ctx;
+    /* Single-byte real-time events have two unused data bytes. Keep the
+     * timestamp in these bytes only inside the receive ring. */
+    if ((pkt&15u)==15u && m) pkt |= (uint32_t)m->rx_ts << 16;
     if (ring_h - ring_t < 64u)
         ring[ring_h++ & 63u] = pkt;
     else
@@ -391,7 +399,9 @@ static void fml_put(const uint8_t *p, uint32_t len)
     fq_h++;
     fml_in++;
 }
-int ble_midi_take(uint32_t *pkt)
+uint32_t ble_midi_link_epoch(void) { return ring_epoch; }
+uint32_t ble_pad_rx_count(uint32_t *raw) {*raw=wg_raw_rx;return wg_midi_rx;}
+int ble_midi_take_timed(uint32_t *pkt, uint32_t *ts)
 {
     if (!want || !ble_linked()) {
         ring_t = ring_h;
@@ -400,7 +410,17 @@ int ble_midi_take(uint32_t *pkt)
     if (ring_h == ring_t)
         return 0;
     *pkt = ring[ring_t++ & 63u];
+    *ts=0xffffffffu;
+    if ((*pkt&15u)==15u) {
+        if (*pkt&0x80000000u) *ts=(*pkt>>16)&8191u;
+        *pkt &= 0xffffu;
+    }
     return 1;
+}
+int ble_midi_take(uint32_t *pkt)
+{
+    uint32_t ts;
+    return ble_midi_take_timed(pkt,&ts);
 }
 
 static int ble_slot_of(uint16_t h)                 /* the host slot of a link handle, -1 none */
@@ -439,12 +459,16 @@ static void cbk_packet_handler(uint8_t type, uint16_t channel, uint8_t *packet, 
             packet[2] != BLE_SDK_HCI_SUBEVENT_LE_ENHANCED_CONNECTION_COMPLETE)   /* address type [7], address [8..13] */
             break;
         h = (uint16_t)(packet[4] | packet[5] << 8);
+        /* Both GATT roles register callbacks. If the stack delivers a
+         * successful HCI completion twice, do not reject our own live link. */
+        if (!packet[3] && h && (h==con_handle || ble_slot_of(h)>=0)) break;
         if (packet[6]) {                           /* the device role: a host connected */
             if (!packet[3] && (!role_now || st != BLE_ADVERTISING))
                 ble_op_disconnect(h);              /* (not waiting for a host: not wanted) */
             if (packet[3] || !role_now || st != BLE_ADVERTISING)
                 break;
             con_handle = h;
+            ++ring_epoch;ring_t=ring_h;
             memcpy(peer, &packet[8], 6);
             ble_midi_reset(&bm);
             ble_op_multi_att_send_conn_handle(con_handle, 0, 0);   /* (index 0, the server's) */
@@ -480,23 +504,19 @@ static void cbk_packet_handler(uint8_t type, uint16_t channel, uint8_t *packet, 
         sl[i].con = h;
         sl[i].midi = sl[i].fml = 0;
         hs.s[i].dropping = 0;
-        if (i == 0)
+        if (i == 0) {
+            ++ring_epoch;ring_t=ring_h;
             ble_midi_reset(&bm);
+        }
         ble_op_multi_att_send_conn_handle(h, i, 1);   /* (client index: the slot) */
-        user_client_init(h, search_ram, sizeof search_ram);
         disc_slot = (uint8_t)i;
         wg_gatt_results=0;
+        if (i==0) wg_raw_rx=wg_midi_rx=0;
         hs.s[i].st = HS_DISCOVERING;
         hs.s[i].deadline_ms = core_ms() + 10000u;
-        {
-            int rc=ble_op_search_profile_all();
-            if (rc) {
-                set_err("GATT START", (uint32_t)rc);
-                ble_slot_failed((uint32_t)i);
-                hs.s[i].dropping=1;
-                ble_op_disconnect(h);
-            }
-        }
+        wg_gatt_at=core_ms()+300u;
+        wg_gatt_phase=WG_GATT_WAIT_SEARCH;
+        set_err("",0);
         break;
     case BLE_SDK_HCI_EVENT_DISCONNECTION_COMPLETE:   /* le_net_central.c 917: handle packet[3..4], reason packet[5] */
         h = (uint16_t)(packet[3] | packet[4] << 8);
@@ -510,12 +530,15 @@ static void cbk_packet_handler(uint8_t type, uint16_t channel, uint8_t *packet, 
             sl[i].last_reason = packet[5];
             if (hs.s[i].st == HS_DISCOVERING && !err_text[0])
                 set_err("GATT DISCONNECT",packet[5]);
+            if ((uint32_t)i==disc_slot) wg_gatt_phase=WG_GATT_IDLE;
+            if (i==0) wg_raw_rx=wg_midi_rx=0;
             sl[i].con = sl[i].midi = sl[i].fml = 0;
             ble_op_multi_att_send_conn_handle(0, i, 1);
             hs.s[i].st = HS_IDLE;
             hs.s[i].dropping = 0;
             if (i == 0) {
                 ctrl_up = 0;
+                ++ring_epoch;ring_t=ring_h;
                 mo.t = mo.h;                       /* (MIDI out lives only while linked) */
             }
             break;
@@ -527,6 +550,7 @@ static void cbk_packet_handler(uint8_t type, uint16_t channel, uint8_t *packet, 
         multi_att_clear_ccc_config(con_handle);
         ble_op_multi_att_send_conn_handle(0, 0, 0);
         con_handle = 0;
+        ++ring_epoch;ring_t=ring_h;
         fml_heard = 0;
         ble_ev(EV_DISCONNECTED);                   /* (IDLE, then ble_dev advertises again) */
         break;
@@ -603,7 +627,7 @@ static int att_write_cb(uint16_t con, uint16_t handle, uint16_t mode, uint16_t o
         fml_heard = 1;                             /* FM-Link from the host (another FM-1) */
         fml_put(buffer, size);
     } else if (handle == BLE_GATT_MIDI && (st == BLE_SUBSCRIBED || st == BLE_RECEIVING)) {
-        ble_midi_parse(&bm, buffer, size, ring_put, 0);   /* BLE-MIDI from the host: as a central's notification */
+        ble_midi_parse(&bm, buffer, size, ring_put, &bm);   /* BLE-MIDI from the host: as a central's notification */
         ble_ev(EV_NOTIFY);
     }
     return 0;
@@ -620,27 +644,19 @@ static void sm_cb(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size
 void user_client_report_search_result(search_result_t *r)
 {
     uint32_t i = disc_slot;
-    if (role_now || hs.s[i].st != HS_DISCOVERING || hs.s[i].dropping)
+    if (role_now || role_want || !want || wg_gatt_phase!=WG_GATT_SEARCH || hs.s[i].st != HS_DISCOVERING || hs.s[i].dropping)
         return;
     if (r == 0 || r == (search_result_t *)-1) {  /* (void *)-1: the search is over */
         if (i == 0 && sl[0].midi) {
-            static const uint8_t on[2] = {1, 0};   /* notifications on: the CCCD after the value */
-            int rc=ble_op_multi_att_send_data(sl[0].con, sl[0].midi + 1u, (void *)on, 2, BLE_SDK_ATT_OP_WRITE);
-            if (rc) {
-                set_err("MIDI CCC", (uint32_t)rc);
-                ble_slot_failed(0);
-                hs.s[0].dropping=1;
-                ble_op_disconnect(sl[0].con);
-                return;
-            }
-            hs.s[0].st = HS_UP;
-            sl[0].nfail = 0;
-            ctrl_up = 1;
+            wg_gatt_at=core_ms()+100u;
+            wg_gatt_phase=WG_GATT_WAIT_CCC;
         } else if (i == 1 && sl[1].fml) {
+            wg_gatt_phase=WG_GATT_DONE;
             hs.s[1].st = HS_UP;
             sl[1].nfail = 0;                    /* (FM-Link: the FM-1 notifies once written to) */
         } else if (!hs.s[i].dropping) {
-            set_err(i ? "NO FM-LINK" : "NO BLE-MIDI SERVICE", 0);
+            wg_gatt_phase=WG_GATT_IDLE;
+            set_err(i ? "NO FM-LINK" : "NO BLE-MIDI SERVICE", wg_gatt_results);
             ble_slot_failed(i);
             hs.s[i].dropping = 1;
             ble_op_disconnect(sl[i].con);
@@ -657,10 +673,14 @@ void user_client_report_search_result(search_result_t *r)
 void user_client_report_data_callback(att_data_report_t *d)
 {
     int i = ble_slot_of(d->conn_handle);
+    if (i==0) ++wg_raw_rx;
     if (d->packet_type != BLE_SDK_GATT_EVENT_NOTIFICATION || i < 0 || hs.s[i].st != HS_UP)
         return;
-    if (i == 0 && d->value_handle == sl[0].midi)
-        ble_midi_parse(&bm, d->blob, d->blob_length, ring_put, 0);
+    if (i == 0 && d->value_handle == sl[0].midi) {
+        uint32_t before=bm.msgs;
+        ble_midi_parse(&bm, d->blob, d->blob_length, ring_put, &bm);
+        wg_midi_rx+=bm.msgs-before;
+    }
     else if (i == 1 && d->value_handle == sl[1].fml)
         fml_put(d->blob, d->blob_length);
 }
@@ -768,17 +788,18 @@ static int ble_host_idle(void)                     /* the host side has nothing 
  * (ble_profile_init) */
 static void ble_role_apply(void)
 {
-    if (role_want == role_now || st == BLE_OFF || st == BLE_STARTING || st == BLE_FAILED || !ble_host_idle())
-        return;
-    if (st == BLE_ADVERTISING) {
-        ble_op_adv_enable(0);
-        st = BLE_IDLE;
-    }
-    if (st != BLE_IDLE) {
-        if (con_handle)
-            ble_op_disconnect(con_handle);         /* (its disconnection-complete makes it IDLE) */
+    static uint32_t quiet_since;
+    static uint8_t quiet;
+    /* Only ble_dev/ble_host own teardown commands. Wait for the real
+     * disconnection callback and a quiet interval before starting the
+     * other role. Never disconnect twice from two state-machine paths. */
+    if (role_want == role_now || st != BLE_IDLE || con_handle || !ble_host_idle()) {
+        quiet=0;
         return;
     }
+    if (!quiet) {quiet=1;quiet_since=core_ms();return;}
+    if (core_ms()-quiet_since<250u) return;
+    quiet=0;
     role_now = role_want;
 }
 static void ble_adv_on(void)                       /* le_trans_data.c 800-865: connectable, 100 ms, every channel */
@@ -821,6 +842,47 @@ static int ble_slot_listed(uint32_t i, uint32_t now, uint32_t *seen)   /* the ta
         }
     return 0;
 }
+/* Pocket FX: perform vendor GATT operations after the callbacks return.
+ * A queued CCC write is NOT proof of remote acknowledgement. The display
+ * separately reports whether this link has delivered parsed MIDI. */
+static void wg_gatt_service(uint32_t now)
+{
+    uint32_t i=disc_slot;
+    if (i>=2u || !hs.want || hs.s[i].mismatch || hs.s[i].dropping ||
+        !sl[i].con || (int32_t)(now-wg_gatt_at)<0) return;
+    if (wg_gatt_phase==WG_GATT_WAIT_SEARCH && hs.s[i].st==HS_DISCOVERING) {
+        memset(search_ram,0,sizeof search_ram);
+        user_client_init(sl[i].con,search_ram,sizeof search_ram);
+        wg_gatt_phase=WG_GATT_SEARCH;
+        int rc=ble_op_search_profile_all();
+        if (rc) {
+            wg_gatt_phase=WG_GATT_IDLE;
+            set_err("GATT START",(uint32_t)rc);
+            ble_slot_failed(i);hs.s[i].dropping=1;ble_op_disconnect(sl[i].con);
+        }
+    } else if (i==0 && wg_gatt_phase==WG_GATT_WAIT_CCC && hs.s[0].st==HS_DISCOVERING && sl[0].midi) {
+        static const uint8_t on[2]={1,0};
+        int rc=ble_op_multi_att_send_data(sl[0].con,sl[0].midi+1u,(void*)on,2,BLE_SDK_ATT_OP_WRITE);
+        if (rc) {
+            wg_gatt_phase=WG_GATT_IDLE;
+            set_err("MIDI CCC",(uint32_t)rc);
+            ble_slot_failed(0);hs.s[0].dropping=1;ble_op_disconnect(sl[0].con);
+            return;
+        }
+        hs.s[0].st=HS_UP;sl[0].nfail=0;ctrl_up=1;
+        wg_gatt_at=now+1200u;wg_gatt_phase=WG_GATT_RETRY_CCC;
+    } else if (i==0 && wg_gatt_phase==WG_GATT_RETRY_CCC && hs.s[0].st==HS_UP) {
+        static const uint8_t on[2]={1,0};
+        wg_gatt_phase=WG_GATT_DONE;
+        /* One idempotent retry only on a silent link; never loop GATT
+         * discovery, never tear down a working link just for inactivity. */
+        if (!wg_midi_rx && sl[0].midi) {
+            int rc=ble_op_multi_att_send_data(sl[0].con,sl[0].midi+1u,(void*)on,2,BLE_SDK_ATT_OP_WRITE);
+            if (rc) set_err("MIDI CCC RETRY",(uint32_t)rc);
+        }
+    }
+}
+
 static void ble_host(void)                         /* ble_service, the host role: the step applied */
 {
     static struct create_conn_param_t c;           /* (static, as the SDK's scan_buffer) */
@@ -843,6 +905,7 @@ static void ble_host(void)                         /* ble_service, the host role
         s->tried = sl[i].fail;
         s->mismatch = s->st != HS_IDLE && (!s->target || memcmp(sl[i].addr, sl[i].tgt, 6));
     }
+    wg_gatt_service(now);
     act = ble_host_step(&hs, now, &i);
     switch (act) {
     case BH_SCAN_ON:                               /* continuous with no link, 8 ms in 24 beside one (multi_demo) */

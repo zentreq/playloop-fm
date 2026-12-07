@@ -457,7 +457,7 @@ static void sp_pump(int st)
     for (i=0;i<4;++i) if (pg_drum[i]) --pg_drum[i];
 }
 
-void grid_pad_link_reset(void) { sp_pump(0); }
+void grid_pad_link_reset(void) { sp_pump(0); sp_note=255;sp_at=255; }
 
 void grid_mono_key(int x, int y, int down)           /* a monome key: the Launchpad's pad or button it stands for */
 {

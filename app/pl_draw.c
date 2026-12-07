@@ -474,7 +474,7 @@ static void knob_slots(kslot_t *k, char *cap, int capn, const char **hint)
             float b = seq_ext_bpm();
             slot_label(&k[3], "Sync"); pl_strncpy(k[3].value, SY[SET.sync % 6], 20); k[3].frac = (float)SET.sync / (float)top;
             if (SET.sync >= 4) {
-                static const char *const BS[6] = {"off", "starting", "looking", "connecting", "", "failed"};
+                static const char *const BS[6] = {"off", "starting", "advertising", "connecting", "", "failed"};
                 int bs = plat_bt_state();
                 if (bs == 4 && SET.sync == 5 && b > 0.0f) g_fmt(cap, capn, "%s, %d bpm", plat_bt_peer(), (int)(b + 0.5f));
                 else if (bs == 4) g_fmt(cap, capn, "Linked: %s", plat_bt_peer());

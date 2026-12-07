@@ -157,6 +157,16 @@ float seq_step_samples(void)
     return eng_sr() * 60.0f / (float)S.bpm / 4.0f;
 }
 
+/* Start a fresh acquisition after a BLE link change. USB MIDI IN
+ * continues to use its original estimator and is not reset here. */
+void seq_ble_clock_reset(void)
+{
+    if (SET.sync!=5) return;
+    X.live=0;X.k=0;X.t=0.0f;X.p=0.0f;
+    X.n=Q.tick_count*6u;
+    X.base=X.last=eng_now();
+}
+
 void seq_clock_in(uint8_t st, uint32_t at)
 {
     if (!seq_following()) { X.live = 0; X.k = 0; return; }

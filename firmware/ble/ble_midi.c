@@ -65,12 +65,15 @@ static void sx_byte(ble_midi_t *m, ble_midi_out_fn out, void *ctx, uint8_t b)
 
 void ble_midi_parse(ble_midi_t *m, const uint8_t *p, uint32_t n, ble_midi_out_fn out, void *ctx)
 {
+    uint32_t high, prev_low=0, seen=0;
     uint32_t i, want_ts, sx_ts = 0;               /* sx_ts: the last SysEx byte was a timestamp */
     if (n < 2u || (p[0] & 0xC0u) != 0x80u) {
         m->errors++;
         return;
     }
     m->packets++;
+    m->rx_ts = 0;
+    high = (uint32_t)(p[0] & 63u) << 7;
     want_ts = !m->in_sysex;                       /* a SysEx continuation starts with data */
     if (m->need) {                                /* a message cut off at the last packet's end */
         m->errors++;
@@ -85,6 +88,7 @@ void ble_midi_parse(ble_midi_t *m, const uint8_t *p, uint32_t n, ble_midi_out_fn
                 continue;
             }
             if (!sx_ts && !(b == 0xF7u && (i + 1u == n || !(p[i + 1u] & 0x80u)))) {
+                m->rx_ts=0; /* ambiguous SysEx timing: no fabricated clock timestamp */
                 sx_ts = 1;                        /* the timestamp (a bare F7 at the end or before data: the end) */
                 continue;
             }
@@ -105,11 +109,15 @@ void ble_midi_parse(ble_midi_t *m, const uint8_t *p, uint32_t n, ble_midi_out_fn
         }
         if (b & 0x80u) {
             if (want_ts) {                        /* timestamp byte */
+                uint32_t low=b & 127u;
+                if (seen && low<prev_low) high=(high+128u)&8191u;
+                prev_low=low;seen=1;
+                m->rx_ts=(uint16_t)(0x8000u | high | low);
                 want_ts = 0;
                 continue;
             }
             if (b < 0xF8u && m->need && i + 1u < n && p[i + 1u] >= 0xF8u)
-                continue;                         /* the timestamp of a real-time byte inside a message */
+                { m->rx_ts=0; continue; }         /* interleaved timing not reconstructed */
             if (b >= 0xF8u) {                     /* real-time: one byte, keeps running status */
                 emit(m, out, ctx, b, 0, 0);
                 want_ts = 1;

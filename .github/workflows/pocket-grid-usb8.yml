@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-name: Pocket Grid dual-role hardware test
+name: Pocket Grid dual6 hardware-validated candidate
 on:
   push:
     branches: [test/dual-role-grid]
@@ -17,6 +17,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Test clock timestamps and link lifecycle
+        run: |
+          git diff --check
+          cc -std=c99 -Wall -Wextra -Werror -Ifirmware/ble -Icontrib/pocket-grid contrib/pocket-grid/test_ble_clock.c firmware/ble/ble_midi.c -o "$RUNNER_TEMP/test-ble-clock"
+          "$RUNNER_TEMP/test-ble-clock"
+          python3 contrib/pocket-grid/test_lifecycle.py .
+          python3 contrib/pocket-grid/test_gatt.py .
+          python3 contrib/pocket-grid/test_clock_source.py .
       - name: Test SDK central configuration and actual wireless policy
         run: |
           cc -std=c99 -Wall -Wextra -Werror -Iapp contrib/pocket-grid/test_policy.c -o "$RUNNER_TEMP/test-wireless"
@@ -28,7 +36,7 @@ jobs:
           import os
           from pathlib import Path
           s=Path("firmware/playloop/fm1_ble.c").read_text()
-          start=s.index("/* Main-loop BLE controller policy.")
+          start=s.index("/* Pocket FX: BLE sender clock timeline.")
           end=s.index("/* ---- the app's side",start)
           Path(os.environ["RUNNER_TEMP"],"wireless_service.c").write_text(s[start:end])
           PY
@@ -62,17 +70,17 @@ jobs:
           export JIELI_TOOLCHAIN="$RUNNER_TEMP/playloop-inputs/jieli-linux-toolchains-20260730.1"
           export AC79_SDK="$RUNNER_TEMP/playloop-inputs/ac79-sdk"
           export AC79_BT_SDK="$RUNNER_TEMP/ac79-bt-sdk"
-          python3 tools/build.py --ble --release 1.3.1-dual1
+          python3 tools/build.py --ble --release 1.3.1-dual6
       - name: Bundle candidate and reproducible source
         run: |
           mkdir -p dist-wireless
-          cp build/playloop-bt-1.3.1-dual1.fwsc dist-wireless/
-          cp contrib/pocket-grid/README.md dist-wireless/
-          git archive --format=tar.gz HEAD > dist-wireless/playloop-source.tar.gz
+          cp build/playloop-bt-1.3.1-dual6.fwsc dist-wireless/
+          cp contrib/pocket-grid/README.md contrib/pocket-grid/DUAL6-VALIDATION.md dist-wireless/
+          git ls-files -z | tar --null -T - -czf dist-wireless/playloop-source.tar.gz
           (cd dist-wireless && sha256sum * > SHA256SUMS)
       - uses: actions/upload-artifact@v5
         with:
-          name: playloop-bt-1.3.1-dual1-fm1-candidate
+          name: playloop-bt-1.3.1-dual6-fm1-candidate
           path: dist-wireless/
           if-no-files-found: error
           retention-days: 14

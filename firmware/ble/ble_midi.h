@@ -10,6 +10,7 @@ typedef void (*ble_midi_out_fn)(void *ctx, uint32_t usb_pkt);
 typedef struct {
     uint8_t status, need, got, d0, running;
     uint8_t in_sysex, sx_n, sx_buf[3];
+    uint16_t rx_ts; /* bit 15: valid, low 13: sender ms */
     uint32_t sx_len;
     uint32_t packets, msgs, errors, sysex_done;
 } ble_midi_t;

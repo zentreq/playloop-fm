@@ -841,7 +841,10 @@ static void host_service(uint32_t m)
         RING_PUBLISH();
         mi_r++;
         if ((p & 15u) == 0xFu) {             /* clock / start / continue / stop: Sync MIDI IN (its time, in samples) */
-            seq_clock_in((uint8_t)(p >> 8), eng_now() - (uint32_t)((float)(fm1_ms - at) * (FS_HZ / 1000.0f)));
+            /* BT IN has its own timestamp domain and receive path.
+             * USB realtime must not reset or perturb that acquisition. */
+            if (SET.sync != 5)
+                seq_clock_in((uint8_t)(p >> 8), eng_now() - (uint32_t)((float)(fm1_ms - at) * (FS_HZ / 1000.0f)));
             continue;
         }
         if (!wg_mode(SET.usb_only) && host_on && src == 1u) grid_event((uint8_t)(p >> 8), (uint8_t)(p >> 16), (uint8_t)(p >> 24));
